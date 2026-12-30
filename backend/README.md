@@ -1,8 +1,8 @@
-# Backend
+# Backend do Value Delivery Hub
 
-Planned TypeScript API responsible for savings records, approval workflow, audit history, and document extraction orchestration.
+API Fastify em TypeScript. O primeiro recorte implementa cadastro e histórico, lotes de importação XLSX, resultados mensais, revisão, publicação de fechamentos e rastreamento das tentativas no Zycus.
 
-The backend must validate all extracted values server-side and preserve the original uploaded evidence.
+O [esquema do Hub](src/db/hub.sql) é aplicado junto ao [esquema do protótipo](src/db/schema.sql) pelo comando de migração. Consulte a [operação do Hub](../docs/operation.md) para dependências, autenticação e contrato do conector Zycus. As seções seguintes preservam o contexto de descoberta que antecedeu a implementação.
 
 ## Project context
 

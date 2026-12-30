@@ -1,22 +1,16 @@
-# Negociation-Savings-Efficiency
+# Value Delivery Hub
 
-Gestão de Economia nas Negociações da Área de Supply Chain.
+Plataforma proposta para substituir o Ketra no fluxo de Value Delivery de Supply Chain. O Hub vai acompanhar a iniciativa desde o cadastro e o vínculo com o SPEND até o fechamento mensal, o arquivo de carga e a confirmação no Zycus. O SAP é o sistema oficial de compras. O Zycus é o sistema corporativo de reporte e aprovação.
 
-Internal support platform for recording negotiation evidence and approved savings. The official SAP process remains unchanged.
+## Escopo do redesenho
 
-## Project structure
+1. **Cadastro permanente.** A tela inicial lista todas as iniciativas cadastradas, inclusive sem cálculo no mês, sem código Zycus, encerradas ou canceladas. Cada iniciativa tem um identificador interno estável, versões e histórico de uploads.
+2. **Uma planilha comercial.** O comprador entrega um único Excel para iniciativas e negociações. A proposta inicial é usar duas abas relacionadas por uma referência explícita, para que os itens da negociação possam ser registrados sem repetir os dados da iniciativa.
+3. **SPEND fornecido pelo BI de Supply Chain.** O BI fornece a extração e seus metadados. O Hub guarda a versão utilizada, valida os registros e documenta o vínculo com contrato, pedido e item conforme o método.
+4. **Fechamento mensal auditável.** O Hub registra o cálculo por competência, distingue realizado de projeção e gera o **Benefits Reporting** pronto para uso no padrão do fechamento de outubro, com valores mensais, acumulado anual e totais em BRL e USD. A memória de cálculo mostra as referências, a regra aplicada e o SPEND utilizado.
+5. **Acompanhamento até o Zycus.** A partir do resultado validado, o Hub prepara o Bulk Upload da operação autorizada e acompanha a linha enviada, a aceitação ou rejeição, o estágio, a aprovação e a conciliação do valor.
 
-- `frontend/`: user interface for submission, review, and dashboards.
-- `backend/`: API, validation, workflow, audit trail, and document processing.
-- `docs/`: requirements, architecture, security, and decision records.
-- `infra/`: deployment and infrastructure definitions, kept separate from application code.
-
-## Principles
-
-1. SAP remains the official source for the purchasing process.
-2. This platform stores supporting evidence and an auditable savings record.
-3. Extracted values require human confirmation and reviewer approval.
-4. No corporate integration or secret is committed to this repository.
+O [fluxograma e a arquitetura candidata](docs/architecture.md) detalham como esses passos se conectam. O inventário com evidências do Ketra é mantido na área de trabalho de análise.
 
 ## Contexto de Value Delivery
 
@@ -50,7 +44,7 @@ Os status devem separar o que foi negociado do que foi efetivamente entregue:
 - **Validado / Valor entregue:** está implementado, mensurado, documentado e aprovado conforme os critérios internos.
 - **Rejeitado ou suspenso:** há inconsistência, falta de evidência, alteração de escopo, perda do benefício ou outra pendência impeditiva.
 
-Uma iniciativa só deve entrar como **valor entregue** nos relatórios oficiais quando alcançar o status Validado. O sistema deve manter o histórico das transições, responsáveis, datas e justificativas.
+O roteiro de aprovação deve registrar responsáveis, datas e justificativas. A publicação como realizado depende das evidências, da metodologia e da elegibilidade para o período e a fase de reporte. O progresso operacional, a validação financeira e o andamento no Zycus têm estados próprios.
 
 ### Saving versus Value Delivery
 
@@ -74,29 +68,29 @@ O Saving inicialmente identificado é de R$ 500 mil. O Value Delivery precisa ve
 
 Se a disponibilidade não melhorar ou se os aditivos consumirem a economia, o valor efetivamente entregue será diferente do valor originalmente contratado.
 
-### Formas de Saving
+### Categorias e métodos de Saving
 
-As principais formas de Saving consideradas neste projeto são:
+| Categoria | Benefício medido |
+| --- | --- |
+| **EBITDA** | Redução de custo, gestão de demanda ou aumento de receita com impacto no resultado operacional. |
+| **Cash** | Melhoria de capital de giro, como prazo de pagamento e estoque, ou benefício de caixa relacionado a CAPEX. |
+| **Value Protection** | Aumento de custo evitado ou margem protegida diante de uma pressão comprovada. |
 
-| Forma | Como é metrificada | Observação |
+A categoria descreve o efeito para o negócio. O método identifica a base de comparação, a fórmula e os dados necessários para medir esse efeito.
+
+| Método ou referência | Comparação | Evidência a registrar |
 | --- | --- | --- |
-| Reajuste | Percentual previsto versus percentual contratado | Deve registrar o índice utilizado, como IPCA, e comparar a previsão com o percentual negociado. |
-| Orçamento (EBITDA) | Orçamento disponível versus valor contratado | Impacta diretamente o Delivery e o resultado operacional. |
-| Proposta final versus proposta inicial | Proposta final versus valor inicial, normalmente o MPAT no template do Excel | Escopo, premissas e condições precisam ser comparáveis. |
-| Prazo de pagamento ampliado | Benefício financeiro decorrente do prazo adicional | Representa ganho temporário de capital de giro e folga no fluxo de caixa. |
+| Baseline | Referência aprovada versus condição negociada ou observada, em escopo e unidade comparáveis | Origem do baseline, componentes, moeda, período, quantidade elegível quando aplicável e valor utilizado. |
+| MPAT | Proposta inicial registrada no template versus proposta final comparável | Valores, escopo, quantidades, condições e data de referência da negociação. |
+| Orçamento | Orçamento de referência aprovado versus valor contratado ou realizado conforme o estágio | Linha de orçamento, vigência, evidência e tratamento financeiro da diferença. |
+| Reajuste | Percentual de referência versus percentual negociado, sobre a parcela elegível | Índice, data-base, vigência, percentuais e composição dos custos. |
+| Prazo de pagamento | Prazo original versus prazo negociado, segundo o método de capital de giro aprovado | Prazo, valor elegível, vigência e premissas financeiras aplicáveis. |
 
-O método escolhido deve ser registrado no Saving e determinar quais campos e evidências são obrigatórios. As bases de comparação não podem ser misturadas sem justificativa: cada valor precisa indicar se veio de orçamento, reajuste, proposta, prazo de pagamento ou outro método aprovado.
-
-#### Metrificação dos Savings
-
-- **Reajuste:** comparar o percentual previsto com o percentual contratado. O índice utilizado, como IPCA, a data-base, a previsão e o percentual final devem ser registrados.
-- **Orçamento (EBITDA):** comparar o orçamento disponível ou previsto com o valor contratado. Como impacta diretamente o Delivery e o resultado operacional, o orçamento de referência precisa estar documentado.
-- **Proposta final versus proposta inicial:** comparar a proposta final com a proposta inicial. No template do Excel, o valor inicial normalmente é o **MPAT**; esse valor deve ser preservado como baseline da negociação.
-- **Prazo de pagamento ampliado:** registrar o prazo original, o prazo negociado, a vigência e a forma de medir o ganho temporário de capital de giro e a folga no fluxo de caixa.
+Uma iniciativa pode ter mais de uma contribuição de saving. Cada contribuição preserva seu método, versão da regra, evidências e valor mensal. A consolidação verifica sobreposições de SPEND e segue as regras de reconhecimento validadas com Finanças.
 
 ### Baseline e composição de custos
 
-O **baseline** é o valor previsto de mercado para o produto ou serviço e deve refletir sua composição real de custos. Ele é a referência para medir se uma variação de preço é justificável.
+O **baseline** é a referência aprovada para estimar o custo ou resultado sem a intervenção. Conforme a metodologia, pode vir de histórico de SPEND, tarifas contratadas, orçamento aprovado ou referência comparável de mercado.
 
 Exemplo: em um pedido de compra em que 60% do preço corresponde à mão de obra e 40% corresponde ao insumo, uma alteração no preço de mercado do insumo deve ser aplicada somente sobre os 40% relacionados ao insumo. Não é adequado aplicar essa variação proporcionalmente sobre o preço total, pois a mão de obra não sofreu a mesma alteração.
 
@@ -114,21 +108,26 @@ Esse Saving não deve ser classificado como penalty. O reajuste previsto por fal
 
 ### Governança da validação
 
-- **Supply Chain:** identifica a oportunidade, conduz sourcing e negociação, registra o benefício contratado, acompanha a implementação e mantém a evidência comercial.
-- **Área requisitante ou Operação:** valida o baseline operacional, confirma a implementação e mede qualidade, produtividade e desempenho.
-- **Finanças ou Controladoria:** valida metodologia, baseline e cálculo, evita dupla contagem, confirma o reflexo financeiro e diferencia economia, cost avoidance e benefício não financeiro.
-- **Gestão Contratual:** acompanha SLA, medição, reajustes e aditivos, verificando a entrega dos compromissos e a erosão do valor.
-- **Inteligência Técnica:** valida ganhos técnicos, alternativas, mudanças de especificação, produtividade, ciclo de vida e desempenho.
-- **HSE, Compliance, Jurídico e Tax:** validam componentes específicos de valor, risco, integridade, exposição jurídica e tratamento tributário.
-- **Auditoria:** verifica evidências, reprodutibilidade do cálculo, ausência de dupla contagem, aprovação adequada e correspondência com a execução. Auditoria não é proprietária da iniciativa nem substitui a validação operacional.
+- **Comprador de Supply Chain** registra a iniciativa e os dados comerciais, mantém as evidências e trata pendências da negociação.
+- **BI de Supply Chain** fornece o SPEND e identifica a origem, o período, a versão e os totais de controle da extração.
+- **Equipe de Value Delivery** acompanha importações, revisa exceções, prepara o fechamento e concilia o retorno da carga com os resultados.
+- **Área requisitante ou Operação** valida o baseline operacional, confirma a implementação e mede qualidade, produtividade e desempenho.
+- **Finanças ou Controladoria** valida metodologias, critérios de reconhecimento, câmbio e tratamento de sobreposições e dupla contagem.
+- **Equipe responsável pelo Zycus** confirma templates, fases autorizadas, regras de aprovação e evidências de aceitação ou rejeição.
+- **Gestão Contratual, Inteligência Técnica, HSE, Compliance, Jurídico e Tax** validam os componentes operacionais e técnicos que lhes cabem.
+- **Auditoria** verifica evidências, reprodutibilidade, aprovação e correspondência com a execução.
 
 Nem todo benefício de HSE, Compliance, Jurídico, Tax ou outras áreas precisa ser convertido artificialmente em dinheiro. Quando a natureza do benefício for não financeira, o sistema deve registrar o indicador, a evidência e a validação correspondente sem criar uma conversão monetária sem fundamento.
 
-## Objetivo corporativo do projeto
+## Arquivos do fechamento
 
-Este projeto será uma camada de captura, validação, rastreabilidade e reporte dos Savings gerados pelos compradores de Supply Chain. A finalidade é reduzir a dependência de consolidação manual, preservar o lastro de cada valor e preparar um relatório consistente para carga na plataforma global **Zycus**.
+| Entrega | Conteúdo |
+| --- | --- |
+| **Benefits Reporting** | Resumo e base detalhada para consulta, com valores mensais, realizado e projeção, acumulado anual e totais em BRL e USD. |
+| **Memória de cálculo** | Iniciativa, competência, método e versão, baseline, itens, vínculos de SPEND, câmbio, premissas e justificativas. Pode acompanhar o Benefits Reporting em abas próprias ou em arquivo separado conforme o volume. |
+| **Bulk Upload Zycus** | Arquivo na versão do template autorizada para criação ou atualização, com rastreamento de lote e linha para conciliação. |
 
-Como não existe API disponível do SAP neste momento, a solução deve priorizar integrações indiretas e controladas, como importação de relatórios padronizados, planilhas, arquivos exportados e captura assistida pelos compradores. Nenhum dado deve ser considerado definitivo sem origem identificada, validação humana quando necessária e evidência associada.
+Os arquivos de uma publicação partem da mesma versão do fechamento. Uma correção cria uma nova versão rastreável. O formato final do Excel, a vigência do câmbio e a elegibilidade por fase do Zycus serão validados com as áreas responsáveis.
 
 ### Medição por comprador e área
 
@@ -141,31 +140,43 @@ Cada comprador deve possuir um código único associado à sua pessoa e área de
 - pendências, rejeições, duplicidades e evidências faltantes;
 - consolidação por comprador, área, categoria, fornecedor e período.
 
-As metas são definidas anualmente a partir do relatório geral do Zycus. Por isso, ano de referência, versão da meta, código do comprador, código da área e origem do relatório precisam fazer parte do registro e do histórico de alterações.
+As metas anuais devem manter ano de referência, versão, códigos do comprador e da área e fonte corporativa utilizada. O acompanhamento de metas é uma capacidade posterior ao primeiro fechamento reproduzível.
 
 ### Rastreabilidade mínima
 
 Cada Saving deve ser identificável e rastreável até os documentos e eventos que o originaram, incluindo comprador, área, fornecedor, contrato, fechamento da negociação, pedido de compra, baseline, método de cálculo, moeda, período, evidências, aprovações e eventual registro de exportação para o Zycus. A densidade e a veracidade desses dados são requisitos corporativos, não apenas indicadores de interface.
 
-## Diretriz arquitetural
+## Tecnologia proposta
 
-A recomendação inicial é um **monólito modular com TypeScript**, usando React no frontend, Fastify no backend, PostgreSQL como fonte de verdade e armazenamento de objetos aprovado para os arquivos originais. A ingestão dos Excel/CSV extraídos pelo bot do SAP deve ocorrer por um worker assíncrono, com layouts versionados, validação por linha, detecção de duplicidade e importação idempotente. O mesmo stack reduz a complexidade operacional e permite extrair o importador ou o adaptador do Zycus como serviços independentes quando houver necessidade real.
+- **Frontend** em React, TypeScript e Vite. A tela inicial é a lista de iniciativas. Cada iniciativa abre sua linha do tempo comercial, financeira e de reporte.
+- **Backend** em Node.js, TypeScript e Fastify. Um monólito modular concentra API, validações, regras de cálculo e conciliação, com um processo assíncrono da mesma aplicação para importações e exportações.
+- **Banco e arquivos** em PostgreSQL para relações, histórico e resultados, com valores financeiros em `NUMERIC`, e armazenamento corporativo aprovado para originais, evidências e arquivos gerados.
+- **Formatos** em Excel/CSV nas fronteiras autorizadas e JSON na API, nos metadados e em artefatos de intercâmbio versionados. JSON serve ao transporte e à rastreabilidade e o PostgreSQL mantém a base operacional.
+- **Python e Java** ficam como alternativas condicionadas a uma necessidade concreta. Testar a geração do Excel em TypeScript primeiro. Avaliar Python para o adaptador de planilhas se ele atender um requisito de layout ou desempenho que o teste não consiga cobrir em TypeScript. Reavaliar Java se houver um padrão corporativo aplicável.
 
-O arquivo recebido do SAP não deve ser tratado como verdade absoluta. O sistema deve preservar o arquivo bruto e seu hash, registrar lote, versão do layout, linha de origem, valores originais e normalizados, totais de controle e mensagens de validação. Para dados digitados manualmente, deve exigir referência de origem, baseline, método, evidência e revisão por outra pessoa; alterações após aprovação devem gerar uma nova versão ou evento compensatório, nunca apagar o histórico.
+## Estado do projeto
 
-Os detalhes da arquitetura, controles de qualidade, modelo de dados, logs, auditoria, acessibilidade e evolução da implantação estão em [docs/architecture.md](docs/architecture.md). A arquitetura deve medir tanto a operação quanto a qualidade dos dados: taxa de rejeição, duplicidades, campos faltantes, diferenças de reconciliação, tempo de aprovação, valor aprovado, valor validado e falhas de exportação para o Zycus.
+O primeiro recorte do Hub está implementado. A tela inicial lista as iniciativas persistidas no PostgreSQL. A aplicação gera os modelos de importação, valida e aplica lotes comerciais e de SPEND, registra resultados mensais, permite revisão e publica versões do Benefits Reporting e da memória de cálculo em Excel.
 
-## Planned local setup
+O Zycus tem acompanhamento manual, preparação de dados em planilha e um contrato JSON para um conector autorizado. A planilha de preparação usa o layout do Hub. A homologação do template oficial, da integração corporativa e das metodologias do Ketra segue em aberto. Os cálculos de diferença e reajuste geram resultados para revisão com premissas explícitas, e Cash pode ser registrado com valor declarado e evidência.
 
-Prerequisites: Node.js 20 or later and npm 10 or later.
+- [Arquitetura, fluxograma e modelo de dados](docs/architecture.md)
+- [Requisitos complementares](docs/requirements.md) e [segurança](docs/security.md)
+- [Dados de referência](data/README.md)
+
+## Executar o Hub localmente
+
+Use Node.js 24, npm e uma instância PostgreSQL para desenvolvimento. Copie `.env.example` para `.env`, ajuste `DATABASE_URL` para o seu banco local e execute os comandos na raiz.
 
 ```text
-npm install
-npm run dev
+npm ci
+npm run db:migrate --workspace backend
+npm run build
+npm start
 ```
 
-The application code will be added in small, validated slices. Before any corporate rollout, the solution needs review by IT, Information Security, Data Protection, and the process owner.
+Acesse `http://127.0.0.1:3000` para abrir a lista de iniciativas e `/health` para conferir o banco. Para desenvolvimento com atualização automática, execute `npm run dev:backend` e `npm run dev:frontend` em terminais separados. A interface Vite encaminha a API para a porta 3000 por padrão.
 
-## Current status
+Use `npm run typecheck`, `npm test` e `npm run build` para verificar o projeto. Para incluir o teste de integração, configure `VD_TEST_DATABASE_URL` com um PostgreSQL **de teste**. O teste cria um esquema isolado e o remove ao terminar.
 
-The functional context and initial control requirements for buyer-level Saving capture, annual targets, auditability, and Zycus reporting are documented. The current implementation is still a prototype: SAP ingestion, corporate authentication, document OCR, database workflow, target management, and the Zycus export contract remain to be designed and approved.
+A [operação e o contrato do Zycus](docs/operation.md) descrevem o modo corporativo, a configuração de identidade, o armazenamento e a passagem da operação em arquivo para um conector autorizado.

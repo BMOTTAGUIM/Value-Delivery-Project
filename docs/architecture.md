@@ -1,165 +1,178 @@
-# Architecture Notes
+# Arquitetura proposta do Value Delivery Hub
 
-## Initial boundary
+A arquitetura cobre o cadastro permanente de iniciativas, o fechamento mensal e a rastreabilidade até o Zycus. O SAP é a referência de compras, o BI de Supply Chain fornece o SPEND e o Zycus mantém o reporte corporativo. O Hub reúne essas evidências, aplica as metodologias aprovadas e preserva a versão de cada resultado.
 
-The platform is an auxiliary system. SAP remains the official purchasing system and is not modified by this project.
+O desenho parte dos [requisitos do README](../README.md) e da descoberta do Ketra mantida na área de trabalho de análise. O [esquema existente](../backend/src/db/schema.sql) é a base do protótipo. Ele ainda representa savings como comparação entre dois valores e o modelo abaixo é conceitual, anterior às migrações.
 
-The platform is also the controlled staging and reporting layer for Zycus. It does not replace SAP or Zycus: it captures source data, applies the approved Saving methodology, maintains lineage and approvals, reconciles totals, and produces an export-ready report.
+O primeiro recorte implementado usa um [esquema aditivo](../backend/src/db/hub.sql) para cadastro, lotes, resultados, fechamentos e tentativas do Zycus. A [operação](operation.md) identifica as integrações disponíveis e as etapas de homologação da implantação corporativa.
 
-## Discovery-first direction
+## Stack recomendada
 
-The first objective is to understand the real Supply Chain project chain before committing to a final platform or automation design. The discovery must cover opportunities, sourcing, negotiation, contracts, purchase orders, implementation, measurement, validation, systems, data owners, responsibilities, spreadsheets, exceptions, and rework.
+| Camada | Escolha inicial | Responsabilidade |
+| --- | --- | --- |
+| Frontend | React, TypeScript e Vite | Cadastro e consulta de iniciativas, prévia de importações, pendências, fechamento, auditoria e acompanhamento Zycus. |
+| API | Node.js, TypeScript e Fastify | Contratos HTTP, autenticação, autorização por área e perfil, regras de negócio e consultas. |
+| Processamento assíncrono | Worker TypeScript da mesma aplicação | Ler lotes grandes, validar arquivos, executar cálculos, reconciliar dados e gerar arquivos. A API informa o andamento por lote. |
+| Persistência | PostgreSQL e SQL | Entidades relacionais, histórico, versões, restrições de integridade, reconciliação e transações. |
+| Arquivos | Armazenamento corporativo aprovado | Originais, evidências, relatórios, templates, arquivos de carga e retornos. O banco guarda metadados, hash e referência de acesso. |
+| Intercâmbio | JSON versionado na API, Excel ou CSV nas trocas autorizadas | Contratos de API, manifesto da publicação e metadados. `JSONB` pode preservar conteúdo bruto e mensagens de validação. Campos usados para relacionar, somar ou reconciliar ficam em colunas relacionais. |
 
-Technology must support the proven process rather than impose a premature workflow or data model. The final solution may be a platform, a focused automation, an assisted process, or a combination, selected according to the actual volume, recurrence, data quality, control requirements, and process maturity.
+O ponto de partida é um **monólito modular** com frontend, API e worker no mesmo repositório. API e worker compartilham contratos e módulos. Uma fila persistente de trabalhos pode começar no PostgreSQL. Cada trabalho registra lote, operação, versão de entrada, estado, tentativas e erro. Um reenvio do trabalho reutiliza sua chave de idempotência e uma nova tentativa de negócio mantém vínculo com a execução anterior. Um serviço de fila separado pode ser avaliado quando volume, duração ou operação justificarem.
 
-The long-term concept is a **Value Delivery Hub**: a single controlled entry point for Supply Chain data that can accept guided forms, Excel/CSV imports, evidence references, assisted document extraction, and future integrations. It should normalize these inputs, expose missing data and duplicates, preserve source lineage, support human review, and prepare validated records for reporting or Zycus export.
+**TypeScript** aproveita a base existente e mantém validação, cálculo, testes e integrações sob a mesma linguagem. **Python** é uma alternativa para leitura ou renderização de planilhas se um teste com a referência de outubro comprovar vantagem em fidelidade, volume ou manutenção. Nesse cenário, o adaptador recebe dados já calculados e um contrato versionado. **Java** é viável se houver um padrão corporativo obrigatório ou uma integração que o favoreça. Hoje, o repositório e o fluxo conhecido favorecem manter TypeScript. **JSON** é o formato de intercâmbio, com validação em tempo de execução na entrada da API e dos adaptadores.
 
-The Hub is not required to replace existing systems immediately. It should reduce spreadsheet fragmentation while allowing existing processes to continue during discovery and controlled transition.
+A escolha da biblioteca de Excel depende de um teste com o fechamento real. O teste deve conferir formatação, fidelidade de datas e valores, expansão da base, fórmulas de apresentação válidas, resumo atualizado ao abrir e tempo de emissão com um lote representativo. Tabela dinâmica ou resumo gerado pelo Hub são alternativas de apresentação a comparar com o arquivo de referência.
 
-## Prototype without production data
+## Fluxo operacional proposto
 
-The absence of a SAP API and the current unavailability of real Excel databases do not block discovery, architecture, or prototyping. The initial work can use interviews, Zycus screens and official tenant templates, synthetic data, anonymized examples, and local or disposable test storage.
+```mermaid
+flowchart TD
+    Buyer["Comprador envia um Excel comercial"] --> Ingest["Validar e registrar iniciativas e negociações"]
+    Ingest -->|Válido| Register["Cadastro permanente e histórico de versões"]
+    Ingest -->|Inconsistência| FixInput["Pendência com aba, linha e motivo"]
+    FixInput -->|Nova versão do arquivo| Ingest
 
-Do not create a corporate production database or treat prototype values as authoritative before data ownership, classification, quality responsibility, retention, access, security, approved environment, and governance are defined. Separate discovery, homologation, and production environments. Real data enters only after authorization and source-quality controls are approved.
+    BI["BI entrega extração de SPEND"] --> Spend["Validar e versionar o SPEND"]
+    Spend -->|Válido| Match["Selecionar contribuições elegíveis por competência"]
+    Spend -->|Inconsistência| FixSpend["Pendência devolvida ao BI"]
+    FixSpend -->|Nova extração| Spend
 
-The immediate Zycus investigation must identify the tenant-specific screens, fields, mandatory values, statuses, validation rules, approval flow, import/export mechanisms, error responses, and official file layout. Public Zycus material confirms general API, SFTP, and iSaaS capabilities but does not confirm the organization's exact template. A preparatory internal model must not be treated as an official load contract.
+    Register --> Match
+    Rules["Catálogo de métodos e regras aprovadas"] --> Match
+    Match -->|Vínculo ausente, ambíguo ou sobreposto| Review["Revisar evidências e vínculo"]
+    Review -->|Evidência ou correção registrada| Match
+    Match -->|Evidência suficiente para o método| Calc["Executar e registrar cálculo mensal"]
+    Calc --> Validate["Validar resultado e elegibilidade"]
+    Validate -->|Correção requerida| Review
+    Validate -->|Validado| Close["Publicar versão do fechamento"]
 
-## Hub evolution path
+    Close --> Benefits["Benefits Reporting mensal e acumulado"]
+    Close --> Audit["Memória de cálculo com SPEND utilizado"]
+    Close -->|Operação e fase autorizadas| Bulk["Gerar Bulk Upload Zycus"]
+    Bulk --> Send["Operador executa a carga autorizada"]
+    Send --> Response["Registrar retorno por linha"]
+    Response -->|Rejeição ou divergência| Resolve["Resolver pendência e vincular nova tentativa"]
+    Resolve -->|Corrigir mapeamento ou arquivo| Bulk
+    Resolve -->|Corrigir resultado de origem| Review
+    Response -->|Aceite ou evidência de consulta| Reconcile["Conciliar valores, estágio e aprovação"]
+    Register --> View["Tela inicial e histórico da iniciativa"]
+    Close --> View
+    Reconcile --> View
+```
 
-1. **Discovery:** map the real chain, systems, data, roles, calculations, validations, bottlenecks, and exceptions.
-2. **Input prototype:** provide initiative registration, guided steps, spreadsheet import, basic validation, evidence references, pending items, and manual review using synthetic or authorized data.
-3. **Consolidation and automation:** add approved calculation rules, targets, audit, dashboards, integrations, and controlled Zycus export.
+### Entrada comercial e SPEND
 
-Candidate input capabilities include layout-aware Excel/CSV import, column mapping, row-level errors, duplicate detection, source-file preservation, correction and reprocessing, guided forms, evidence upload, assisted extraction, and review queues. Automation may suggest values and calculations, but must not approve Savings without approved rules, sufficient evidence, and an accountable reviewer.
+- O comprador entrega **um arquivo**, inicialmente com as abas **Iniciativas** e **Negociações**. A primeira tem uma linha por iniciativa e a segunda uma por item negociado. Uma referência no arquivo liga as abas. Em atualizações, o sistema exige a identidade interna ou um vínculo externo já verificado. O título ajuda a localizar registros para revisão.
+- O BI entrega o SPEND em fluxo independente, com sistema de origem, escopo, granularidade, período, data de extração, filtros, moeda e totais de controle. O Hub guarda a versão da extração empregada em cada fechamento.
+- A importação preserva original, layout, lote, aba e posição das linhas. A prévia mostra registros novos, atualizações, duplicidades e erros. Reenviar os mesmos bytes no mesmo fluxo e escopo identifica o conteúdo já processado. Uma correção cria um novo lote vinculado ao anterior. A regra operacional de aceitação parcial será validada por tipo de entrada.
+- As regras verificam cabeçalhos, catálogo de tipos, campos condicionais, códigos, moedas, período, formatos e consistência entre abas. Um erro deve identificar campo, linha, motivo e ação de correção quando conhecida. Planilhas de origem são tratadas como dados, com macros e vínculos externos desabilitados na leitura. Textos de entrada são gravados como texto ao gerar o Excel.
+- O rol de iniciativas inclui registros ativos, encerrados, cancelados e ainda sem cálculo. As permissões se aplicam ao escopo de consulta, e os filtros da tela preservam a possibilidade de localizar o histórico completo de uma iniciativa.
 
-## Proposed flow
+### Cálculo e validação
 
-1. An approved source file or assisted capture is received from a buyer or process owner.
-2. The ingestion process preserves the original file, source batch, row reference, and extraction metadata.
-3. The backend validates business keys, detects duplicates, extracts candidate fields, and applies the selected Saving method.
-4. The buyer confirms the extracted fields, links the buyer code, area, contract, closing, purchase order, baseline, and evidence, then submits the record.
-5. Designated reviewers approve or reject the record; financial and operational validations remain attributable to their responsible functions.
-6. Approved values are reconciled against annual buyer targets and aggregated by area and reporting period.
-7. A controlled export batch is generated for Zycus, retaining the exact source records, validation results, and export status.
+1. O worker fixa as versões da iniciativa, dos itens negociados, do SPEND, da metodologia, do baseline e do câmbio aplicável. A competência representa o mês de reconhecimento segundo a regra aprovada. A seleção de registros usa as chaves e o período definidos para o método.
+2. O catálogo mantém **categoria do benefício** (EBITDA, Cash ou Value Protection), **método** (baseline, MPAT, orçamento, reajuste, prazo de pagamento ou outro aprovado) e os **campos exigidos** em dimensões próprias. A versão do método define fórmula, parâmetros, vigência, arredondamento, necessidade de SPEND e critérios de elegibilidade.
+3. Cada contribuição registra referência, quantidade ou valor elegível, contrato/PO/item aplicável, fonte, moeda, competência e justificativas. Um mesmo AAPRJ pode ter mais de um tipo de saving. O sistema sinaliza sobreposições para revisão conforme o escopo e a metodologia de cada contribuição antes de consolidar.
+4. O cálculo gera resultado mensal, realizado ou projetado, com memória de cálculo e evidência. Uma correspondência ambígua fica pendente de revisão. Os valores e a base precisam ser comparáveis em escopo, unidade, moeda e período.
+5. O revisor previsto no fluxo valida o resultado. Finanças valida a metodologia, a classificação e o tratamento de moeda quando aplicável, e a área operacional atesta a entrega conforme a regra. Uma correção após validação preserva o resultado publicado e cria uma versão vinculada ou um evento compensatório.
 
-## Candidate record fields
+### Fechamento e Excel
 
-- SAP or purchase reference
-- Buyer
-- Supplier
-- Service category
-- Original value and currency
-- Negotiated value and currency
-- Calculated savings and savings percentage
-- Evidence file and extraction confidence
-- Status, reviewer, timestamps, and audit events
-- Supply Chain area code and buyer annual target reference
-- Contract, negotiation closing, purchase order, and source batch references
-- Saving method, baseline components, calculation inputs, and reporting period
-- Zycus export batch, row status, and reconciliation result
+A publicação fixa a lista de resultados selecionados, as versões utilizadas e a competência de corte. O acumulado anual relaciona as versões mensais utilizadas. Quando houver mais de uma versão aprovada de um resultado, a publicação identifica explicitamente qual entrou no agregado. Cada reemissão guarda vínculo com a publicação anterior.
 
-No field or integration contract is final until representative reports and the official destination application are identified.
+| Saída | Composição |
+| --- | --- |
+| **Benefits Reporting** | `Resumo` e base detalhada no padrão visual de outubro, colunas mensais, realizado, projeção, acumulado e totais em BRL e USD. O resumo usa todo o conjunto publicado segundo seus filtros. |
+| **Memória de cálculo** | Referência, fórmula e versão, premissas, câmbio e SPEND utilizado. Agregar por contrato, PO, item ou período quando a regra permitir, preservando os vínculos que possibilitam consultar o detalhe. |
+| **Bulk Upload Zycus** | Template e fase autorizados com os campos e valores elegíveis para a operação. A linha exportada aponta para os mesmos resultados publicados utilizados no relatório, com mapeamento auditável de campos e conversões. |
 
-## Integration without SAP API
+As regras de Savings são executadas no backend com aritmética decimal. As fórmulas do Excel apresentam e conferem valores já consolidados, como somas mensais e conversões conforme os parâmetros da publicação. A emissão verifica totais da base e do resumo, erro em fórmulas e inclusão de novas linhas. O relatório de outubro é referência de apresentação, e a taxa histórica usada naquela planilha precisa ser confrontada com a política de câmbio do fechamento.
 
-The first integration boundary should be file-based and observable rather than an unapproved direct connection. Candidate sources are standardized Excel/CSV exports, controlled shared-folder ingestion, or a buyer capture form with mandatory source references. Each import receives a batch identifier, source filename, hash, received timestamp, owner, format version, and row-level lineage. Adapters can be added later when an approved SAP interface or Zycus contract is available.
+### Ciclo Zycus
 
-The reporting layer should expose at least two views: a management view showing progress against annual targets by buyer and area, and an audit/export view showing every Saving, its calculation inputs, evidence, approval history, and Zycus export status.
+1. Separar a geração para **criação de iniciativas** da **atualização de valores mensais**. Identificar ambiente, operação, fase, layout, campos obrigatórios, regras de realizado versus projeção e forma de anexar evidência com a equipe do Zycus.
+2. Registrar arquivo gerado, versão de template, competência, publicações de origem, totais de controle e vínculo de cada linha a um ou mais resultados. A primeira etapa prevê geração pelo Hub e envio por operador autorizado.
+3. Capturar a tentativa de envio e o retorno oficial por linha quando disponível. Associar o código AAPRJ a partir de retorno ou conferência autorizada. Um código já verificado pode apoiar cargas futuras da mesma iniciativa.
+4. Conciliar o código, competência, tipo de valor, categoria, moeda e valor retornado conforme a regra de tolerância aprovada. Exibir em separado **situação da linha de carga**, **estágio e aprovação no Zycus** e **resultado da conciliação**. Rejeições e divergências mantêm motivo, evidência e vínculo com cada nova tentativa.
 
-## Initial PostgreSQL model
+## Modelo lógico de dados
 
-The first schema is in `backend/src/db/schema.sql` and contains:
+Os nomes são propostas de entidades. Chaves comerciais, granularidade do SPEND, escalas decimais e regras de unicidade serão confirmadas com os arquivos e as metodologias aprovadas.
 
-- `buyers`: buyer employee code and identity data.
-- `suppliers`: SAP Ariba supplier code and legal name.
-- `savings_records`: purchase references, product/service, original and negotiated amounts, currency, status, review data, and timestamps.
-- `evidence_documents`: immutable file metadata, storage key, content type, size, and SHA-256 hash.
-- `audit_events`: append-only workflow events in JSONB.
+| Grupo | Entidades e granularidade |
+| --- | --- |
+| Identidade | `iniciativa` tem ID interno estável. `versao_iniciativa` guarda responsável, área, situação e atributos vigentes. `referencia_externa` liga a iniciativa a um código de sistema, ambiente e tipo, com evidência de correspondência. Compradores, áreas, fornecedores, contratos, pedidos e itens têm referências próprias conforme seus sistemas de origem. |
+| Comercial | `item_negociado` tem identidade dentro da iniciativa. `versao_item_negociado` guarda as referências de contrato, PO, item, material, fornecedor, vigência, moedas, valores, índices, prazos e evidências aplicáveis. O vínculo com as linhas importadas registra o que mudou e de onde veio. |
+| Origem e importação | `arquivo_fonte` guarda metadados, hash e referência de armazenamento. `lote_importacao` e `linha_fonte` identificam layout, escopo, aba, número da linha, conteúdo bruto, resultado da validação e vínculos com entidades criadas ou atualizadas. |
+| SPEND | `versao_spend` representa uma extração validada com período, versão, filtros e totais. `linha_spend` preserva a granularidade da origem, contrato, PO, item, fornecedor, material ou serviço, datas, moedas, valores e origem. |
+| Metodologia | `beneficio` representa uma contribuição de negócio da iniciativa. `metodo_versao`, `baseline_versao` e `taxa_cambio` registram premissas e versões com vigência, fonte e aprovação conforme o caso. |
+| Cálculo | `execucao_calculo` identifica competência, versões fixadas e estado do processamento. `resultado_calculo` é uma contribuição de um benefício em uma competência, com valores, tipo realizado ou projetado, revisão e memória. `contribuicao_spend` liga resultados às linhas de SPEND efetivamente consideradas, com critérios, quantidade ou valor aplicado e justificativa de alocação. |
+| Fechamento e saídas | `fechamento_versao` identifica período de corte e versão publicada. `item_fechamento` referencia cada resultado selecionado. `arquivo_saida`, `linha_saida` e `vinculo_linha_resultado` ligam o arquivo, a aba e a linha a um ou mais itens de fechamento. |
+| Zycus | `tentativa_carga` liga a operação autorizada ao arquivo. `retorno_carga` e suas linhas preservam evidência, código recebido, estado, resultado e motivo. `conciliacao_zycus` vincula linha enviada, retorno, valores comparados, aprovação observada e pendências. |
+| Governança | `evidencia`, `revisao` e `evento_auditoria` registram documento, ator, data, ação, motivo e referências anteriores e posteriores. Metas futuras usam uma entidade versionada por comprador ou área, ano e fonte. |
 
-`original_amount`, `negotiated_amount`, `savings_amount`, and `savings_percentage` are kept in PostgreSQL with constraints. The savings values are generated from the two source amounts, so clients cannot submit an inconsistent saving amount.
+```mermaid
+erDiagram
+    INICIATIVA ||--o{ VERSAO_INICIATIVA : possui
+    INICIATIVA ||--o{ REFERENCIA_EXTERNA : vincula
+    INICIATIVA ||--o{ ITEM_NEGOCIADO : possui
+    ITEM_NEGOCIADO ||--o{ VERSAO_ITEM_NEGOCIADO : versiona
+    INICIATIVA ||--o{ BENEFICIO : possui
+    BENEFICIO ||--o{ RESULTADO_CALCULO : produz
+    EXECUCAO_CALCULO ||--o{ RESULTADO_CALCULO : registra
+    METODO_VERSAO ||--o{ RESULTADO_CALCULO : rege
+    VERSAO_SPEND ||--o{ LINHA_SPEND : contem
+    LINHA_SPEND ||--o{ CONTRIBUICAO_SPEND : fundamenta
+    RESULTADO_CALCULO ||--o{ CONTRIBUICAO_SPEND : detalha
+    FECHAMENTO_VERSAO ||--o{ ITEM_FECHAMENTO : publica
+    RESULTADO_CALCULO ||--o{ ITEM_FECHAMENTO : integra
+    FECHAMENTO_VERSAO ||--o{ ARQUIVO_SAIDA : gera
+    ARQUIVO_SAIDA ||--o{ LINHA_SAIDA : contem
+    LINHA_SAIDA ||--o{ VINCULO_LINHA_RESULTADO : rastreia
+    ITEM_FECHAMENTO ||--o{ VINCULO_LINHA_RESULTADO : fundamenta
+    ARQUIVO_SAIDA ||--o{ TENTATIVA_CARGA : acompanha
+    TENTATIVA_CARGA ||--o{ RETORNO_CARGA : recebe
+    LINHA_SAIDA ||--o{ CONCILIACAO_ZYCUS : concilia
+    RETORNO_CARGA ||--o{ CONCILIACAO_ZYCUS : evidencia
+```
 
-The database stores document metadata and integrity information. The original file should be stored in an approved document/object-storage service, not directly in the relational table, unless Information Security approves that design.
+A trilha pesquisável liga **arquivo e linha comercial → iniciativa e versão → negociação → versão e linha de SPEND → metodologia e execução → resultado mensal → fechamento e linha de saída → retorno e conciliação no Zycus**.
 
-Run the initial schema with `npm run db:migrate --workspace backend` after setting `DATABASE_URL`.
+### Regras de integridade
 
-## Recommended target architecture
+- Identificadores comerciais são texto para preservar zeros iniciais. Uma chave normalizada mantém a referência ao valor bruto. A identidade externa é validada por sistema e ambiente, e chaves de compra ambíguas seguem para revisão.
+- Valores monetários, índices, quantidades fracionárias e câmbio usam precisão decimal no PostgreSQL e na aplicação. A API envia valores decimais como strings com moeda ou unidade. O catálogo define precisão e arredondamento por metodologia. Competências são datas sem horário, e timestamps de eventos registram instante e fuso de apresentação.
+- A unicidade de resultados considera identidade do benefício ou contribuição, competência, natureza do valor e revisão. A soma de várias linhas de uma iniciativa depende das regras de classificação e alocação aprovadas.
+- Publicações e artefatos mantêm versões, referências e totais de controle. A gravação de um resultado ou publicação é transacional. Reprocessamentos são tolerantes a falhas, e alterações concorrentes em rascunhos verificam a versão antes de sobrescrever.
+- Guardar o valor que foi exportado e o recebido, com moeda, data, fase, categoria e evidência. Registrar as linhagens do realizado e da projeção separadamente, inclusive quando uma projeção é sucedida por um realizado na mesma competência.
 
-### Decision
+## Interface e operação
 
-For the current constraints, use a **modular monolith with TypeScript from browser to API**, PostgreSQL as the system of record, and approved object storage for original files. Process imports asynchronously through a job worker, but keep the first deployment as one operational unit. This matches the current repository, avoids premature microservices, and leaves clear boundaries for extracting the ingestion or Zycus export workers later.
+- **Iniciativas** é a página inicial, com pesquisa por código interno ou AAPRJ, comprador, área, situação e filtros por competência. O detalhe mostra cadastro, itens negociados, histórico de uploads, SPEND utilizado, cálculo, aprovações, relatórios e acompanhamento Zycus.
+- **Importações** mostra lotes comerciais e de SPEND, validações por linha, totais e reprocessamentos. **Fechamentos** mostra a prévia, resultados e versões publicadas com acesso aos arquivos.
+- **Acompanhamento Zycus** reúne operações disponíveis, lotes, retornos, divergências e evidências de aprovação. A mesma informação aparece no detalhe da iniciativa com a competência correspondente.
 
-Recommended language and responsibilities:
+### Contratos da API
 
-- **TypeScript:** frontend, API, validation contracts, calculation rules, import orchestration, reporting queries, and audit workflows.
-- **SQL/PostgreSQL:** constraints, foreign keys, uniqueness, reconciliation queries, generated calculations, and transactional state changes.
-- **Excel/CSV parser:** a versioned parser in the backend, with each supported layout treated as an explicit adapter. Do not rely on column position without a layout version.
-- **Infrastructure configuration:** use the approved corporate deployment standard. Keep storage, database, identity, secrets, and observability replaceable behind configuration rather than hard-coded in business code.
+Consultas de iniciativas, importações e fechamentos usam filtros e paginação no servidor. O envio de arquivo e a solicitação de cálculo ou exportação retornam um identificador de lote ou trabalho. O frontend usa esse identificador para consultar o andamento, os totais e as pendências depois de recarregar a página. Aprovar, publicar, corrigir e reconciliar são operações explícitas, com validação da versão esperada e registro do responsável.
 
-Python is not required for the first version. It should be introduced only if a proven need appears for heavy document extraction, data science, or an approved OCR service. Adding a second language now would increase deployment, security, and support overhead without improving source veracity.
+### Implantação e controles
 
-### Logical layers
+O navegador acessa a API. A API e o worker acessam o PostgreSQL e o armazenamento corporativo. O worker pode ser implantado como processo separado com o mesmo código e configuração da aplicação. A política de identidade, retenção, segredos e acesso aos arquivos segue o ambiente aprovado por TI.
 
-1. **Source boundary:** receives Excel/CSV files exported by the SAP bot or a controlled manual submission. The original file is immutable, hashed, virus-scanned where required, and never overwritten.
-2. **Ingestion layer:** identifies the layout version, validates headers and data types, normalizes dates, currencies, decimal separators and identifiers, and produces row-level errors without silently discarding data.
-3. **Canonical domain layer:** stores buyers, areas, suppliers, contracts, negotiation closings, purchase orders, targets, baselines, Saving methods, records, evidence, and relationships between them.
-4. **Validation and calculation layer:** applies the versioned Saving formula, baseline composition, currency and period rules, duplicate detection, completeness rules, and reconciliation controls. Calculation inputs and formula version are stored with the result.
-5. **Workflow layer:** separates draft, submitted, reviewed, approved, validated, rejected, and exported states. A buyer cannot approve their own record, and an approved value is corrected by a new version or compensating event rather than silent editing.
-6. **Reporting layer:** provides buyer and area progress against annual targets, operational quality queues, reconciliation dashboards, and an audit/export view.
-7. **Zycus adapter:** maps only validated records to the official Zycus template or API when approved. Every export is a batch with a template version, row-level result, checksum, totals, and retry status.
+Permissões são verificadas na API para consulta, upload, validação, publicação e download. O desenho prevê revisão por pessoa diferente de quem submeteu quando exigido pelo fluxo. A interface tem como alvo WCAG 2.2 AA para formulários, filtros, tabelas e mensagens de validação.
 
-### File ingestion without a SAP API
+Os logs técnicos têm ID de correlação do lote à exportação, tempo, contagem e código de erro. Os eventos de negócio são atribuíveis e preservam histórico. A operação acompanha rejeições, duplicidades, divergências, atrasos e tentativas de reenvio, com ambientes separados e restauração testada. Ver a [lista de segurança](security.md) para os pontos de implantação e autorização.
 
-The SAP bot export should be treated as a source batch, not as a trusted database. For every file, store:
+## Decisões antes da implementação
 
-- source system, bot/process name, owner, extraction timestamp and reporting period;
-- original filename, size, SHA-256 hash, layout version and received timestamp;
-- row number, row hash, source values and normalized values;
-- import status, validation messages, duplicate decision and responsible user;
-- control totals from the file and totals accepted into the canonical model.
+| Dúvida a fechar | Evidência ou teste |
+| --- | --- |
+| Granularidade comercial e vínculo com o SPEND | Reproduzir um caso com mais de um tipo de saving e um vínculo ambíguo. Validar chaves, estornos, período e tratamento de sobreposição com BI e Finanças. |
+| Fórmulas e reconhecimento | Identificar baseline, quantidades, método, versão, câmbio, realizado e projeção e conferir os valores mensais e acumulados com evidência. Recuperar a saída bruta da execução de outubro e documentar os ajustes manuais. |
+| Relatório e biblioteca Excel | Provar, com um arquivo de referência autorizado, que o resumo e a base abrem formatados e conferem entre si. Testar inclusão de linhas novas, fórmulas sem erros e desempenho com volume representativo. |
+| Contrato Zycus | Obter os templates vigentes de criação e atualização, a fase autorizada, o tratamento de anexos e exemplos de retorno aceito, parcial ou rejeitado. |
+| Histórico de iniciativas | Definir a fonte inicial do catálogo e como verificar vínculos históricos, versões e registros sem código Zycus antes da migração. |
+| Operação e acessos | Definir escopo por área, papéis, limites do lote, aceitação parcial, retenção, armazenamento e identidade corporativa com os responsáveis. |
 
-The import must be idempotent: reprocessing the same file hash must not create new Savings. A changed file must create a new source batch and show the differences. A file with invalid rows should be partially visible for correction, but invalid values must never silently enter approved reporting.
-
-### Controls for manual data quality
-
-No application can prove that a human typed a true value if there is no independent source. The design should therefore make incorrect or incomplete input difficult to submit and easy to detect:
-
-- prefill fields extracted from the source and show the source file and row beside every material value;
-- require SAP reference, buyer code, area code, contract or purchase order, method, baseline, currency, period and evidence before submission;
-- validate formats, ranges, dates, currencies, percentages, negative values, duplicate business keys and incompatible status changes;
-- require a reason and evidence when a buyer overrides an extracted value;
-- compare source totals, contract totals, purchase-order totals and Saving totals before approval;
-- use maker-checker approval: buyer submits, a different reviewer validates, and Finance or the responsible function confirms the financial method when applicable;
-- maintain exception queues for missing fields, conflicting sources, unusual percentages, impossible dates, duplicate records and changes after approval;
-- use risk-based sampling and periodic reconciliation against SAP exports, rather than claiming 100% accuracy from manual entry;
-- preserve rejected submissions and corrections as history, never delete them from the audit trail.
-
-### Data model principles
-
-Separate the following concepts instead of placing everything in one `savings_records` row:
-
-- **Source batch and source row:** what the bot or user supplied.
-- **Canonical entities:** buyer, area, supplier, contract, closing and purchase order.
-- **Baseline:** reference value, composition components, source, period and version.
-- **Saving calculation:** method, inputs, formula version, output, currency and validation status.
-- **Evidence and approvals:** immutable files, hashes, reviewer decisions, comments and timestamps.
-- **Target:** buyer, area, year, target version, source report and approved amount.
-- **Export batch:** Zycus template version, selected records, reconciliation totals and row outcomes.
-
-Financial amounts should use PostgreSQL `NUMERIC`, never JavaScript floating-point arithmetic. Store the currency and scale explicitly, normalize decimal separators at ingestion, and define rounding only in the formula version. Dates should be ISO 8601 values with an explicit business timezone. Codes should be stored as strings so leading zeroes are preserved.
-
-### Logging and audit
-
-Application logs and business audit events are different:
-
-- **Operational logs:** structured JSON with timestamp, level, service, environment, correlation ID, request/job ID, actor code, event name, duration, outcome and error code. Never log secrets, full documents, tokens or unnecessary supplier-sensitive values.
-- **Business audit events:** append-only records for import received, row accepted/rejected, value overridden, calculation executed, evidence added, submission, review, approval, rejection, correction, reconciliation and export. Include before/after references, actor, reason, source batch and formula version.
-
-Use correlation IDs from file receipt through import job, review and Zycus export. Metrics should include files received, rows processed, rejection rate, duplicate rate, missing-evidence rate, time to approval, approved value, validated value, export failures and reconciliation differences. Alert on control failures, not only on server errors.
-
-### Accessibility and usability
-
-The capture workflow is a control surface, not only a dashboard. It should meet WCAG 2.2 AA as a target: full keyboard operation, visible focus, semantic labels, correct input types, accessible error summaries, sufficient contrast, no color-only status meaning, screen-reader announcements for import progress, and tables that expose headers and relationships. Users must be able to download the source row and evidence, understand why a field failed, save a draft, and resume without losing work.
-
-### Deployment evolution
-
-Start with one web application, one API, one worker process and PostgreSQL/object storage. Add a queue when imports or exports become long-running. Extract the ingestion worker or Zycus adapter only when independent scaling, deployment cadence, or security boundaries justify it. This keeps the first release easy to operate while preserving the architecture needed for corporate scale.
+A sequência recomendada começa pelo caso histórico conhecido. Em seguida, passa pela importação versionada e pelo cadastro permanente, pelo primeiro método financeiro validado e pelo fechamento com Benefits Reporting e memória de cálculo. Depois, acrescenta geração e conciliação Zycus para a operação autorizada, com homologação paralela antes da transição do Ketra.

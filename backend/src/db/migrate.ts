@@ -1,3 +1,4 @@
+import '../env.js';
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,12 +14,14 @@ if (!databaseUrl) {
 const currentDirectory = dirname(fileURLToPath(import.meta.url));
 const schemaPath = resolve(currentDirectory, 'schema.sql');
 const schema = await readFile(schemaPath, 'utf8');
+const hub = await readFile(resolve(currentDirectory, 'hub.sql'), 'utf8');
 const client = new Client({ connectionString: databaseUrl });
 
 try {
   await client.connect();
   await client.query('BEGIN');
   await client.query(schema);
+  await client.query(hub);
   await client.query('COMMIT');
   console.log('Database schema applied successfully.');
 } catch (error) {
