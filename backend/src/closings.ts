@@ -3,62 +3,20 @@ import type { Pool } from 'pg';
 import ExcelJS from 'exceljs';
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
-import { actor, amount, audit, categories, db, fingerprint, fx, HttpError, id, methods, period, text, transaction } from './hub.js';
+import { actor, audit, categories, db, fingerprint, HttpError, id, period, text, transaction } from './hub.js';
+import { evaluateSaving, getSavingSources, savingInput, type CalculationMemory } from './calculation-memory.js';
 import { sendWorkbook, sheet } from './workbooks.js';
 
-const savingInput = z.object({
-  initiativeId: id, period, category: z.enum(categories), method: z.enum(methods), nature: z.enum(['actual', 'forecast']),
-  fx, fxSource: text(500), evidence: text(2000), negotiationId: id.optional(), supersedes: id.optional(),
-  spend: z.object({ batchId: id, rowNumber: z.number().int().min(2) }).optional(),
-  calculation: z.discriminatedUnion('mode', [
-    z.object({ mode: z.literal('declared'), amount: amount, currency: z.enum(['BRL','USD']) }),
-    z.object({ mode: z.literal('difference'), reference: amount, negotiated: amount, quantity: amount }),
-    z.object({ mode: z.literal('adjustment'), eligible: amount, referenceRate: amount, negotiatedRate: amount })
-  ])
-});
-
-export function calculateSaving(input: z.output<typeof savingInput>) {
-  const precision = Decimal.clone({ precision: 36, rounding: Decimal.ROUND_HALF_UP });
-  const rate = new precision(input.fx);
-  if (rate.lte(0)) throw new HttpError(400, 'O câmbio deve ser maior que zero.');
-  const calc = input.calculation;
-  let brl: Decimal;
-  let usd: Decimal;
-  if (calc.mode === 'difference') {
-    if (!['baseline','mpat','budget'].includes(input.method) || new precision(calc.quantity).lte(0)) {
-      throw new HttpError(400, 'A diferença exige baseline, MPAT ou orçamento e quantidade elegível positiva.');
-    }
-    brl = new precision(calc.reference).minus(calc.negotiated).times(calc.quantity);
-    usd = brl.div(rate);
-  } else if (calc.mode === 'adjustment') {
-    if (input.method !== 'adjustment' || new precision(calc.eligible).lt(0)) throw new HttpError(400, 'Informe um reajuste com base elegível não negativa.');
-    brl = new precision(calc.eligible).times(new precision(calc.referenceRate).minus(calc.negotiatedRate)).div(100);
-    usd = brl.div(rate);
-  } else if (calc.currency === 'USD') {
-    usd = new precision(calc.amount);
-    brl = usd.times(rate);
-  } else {
-    brl = new precision(calc.amount);
-    usd = brl.div(rate);
-  }
-  const results = [brl, usd].map(value => value.toFixed(2));
-  if (results.some(value => new precision(value).abs().gte('1000000000000'))) throw new HttpError(400, 'O valor excede a precisão suportada.');
-  return { brl: results[0], usd: results[1] };
-}
+export { calculateSaving } from './calculation-memory.js';
 
 export function closingRoutes(server: FastifyInstance, pool: Pool | null) {
   server.post('/api/savings', async (request, reply) => {
     const user = actor(request, 'Buyer', 'Finance');
     const input = savingInput.parse(request.body);
-    const calculated = calculateSaving(input);
+    const { result: calculated, trace } = evaluateSaving(input);
     const saving = await transaction(db(pool), async client => {
-      const initiative = await client.query('SELECT id FROM vd_initiatives WHERE id=$1', [input.initiativeId]);
-      if (!initiative.rowCount) throw new HttpError(404, 'Iniciativa não encontrada.');
-      if (input.negotiationId && !(await client.query('SELECT id FROM vd_negotiations WHERE id=$1 AND initiative_id=$2',
-        [input.negotiationId, input.initiativeId])).rowCount) throw new HttpError(400, 'A negociação não pertence à iniciativa.');
-      if (input.spend && !(await client.query(`SELECT 1 FROM vd_spend_lines s JOIN vd_imports b ON b.id=s.batch_id
-        WHERE s.batch_id=$1 AND s.row_number=$2 AND b.period=$3 AND b.status='applied'`,
-      [input.spend.batchId, input.spend.rowNumber, input.period])).rowCount) throw new HttpError(400, 'Selecione uma linha de SPEND aplicada da mesma competência.');
+      const sources = await getSavingSources(client, input);
+      const firstSpend = sources.spend[0];
       if (input.supersedes && !(await client.query(`SELECT 1 FROM vd_savings WHERE id=$1 AND initiative_id=$2 AND period=$3
         AND category=$4 AND nature=$5 AND status='approved'`,
       [input.supersedes,input.initiativeId,input.period,input.category,input.nature])).rowCount) {
@@ -68,10 +26,18 @@ export function closingRoutes(server: FastifyInstance, pool: Pool | null) {
         evidence,inputs,negotiation_id,spend_batch_id,spend_row_number,supersedes,actor)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id,status,brl,usd`,
       [input.initiativeId,input.period,input.category,input.method,input.nature,calculated.brl,calculated.usd,input.fx,input.fxSource,
-        input.evidence,JSON.stringify({ ...input.calculation, engine: 'v1-provisional', rounding: 'half-up-2' }),
-        input.negotiationId ?? null,input.spend?.batchId ?? null,input.spend?.rowNumber ?? null,input.supersedes ?? null,user.id]);
-      await audit(client, input.initiativeId, 'saving_created', user, { id: result.rows[0].id, period: input.period, ...calculated });
-      return result.rows[0];
+        input.evidence,JSON.stringify({ ...input.calculation, engine: trace.engine, rounding: trace.rounding }),
+        input.negotiationId ?? null,firstSpend?.batchId ?? null,firstSpend?.rowNumber ?? null,input.supersedes ?? null,user.id]);
+      const saved = result.rows[0];
+      const memory: CalculationMemory = { version: 1, previousResultId: input.supersedes ?? null, ...trace, ...sources };
+      await client.query('INSERT INTO vd_saving_memories(saving_id,snapshot) VALUES ($1,$2)', [saved.id,JSON.stringify(memory)]);
+      if (firstSpend) {
+        await client.query(`INSERT INTO vd_saving_spend_links(saving_id,batch_id,row_number)
+          SELECT $1::uuid,$2::uuid,selected.line FROM unnest($3::integer[]) AS selected(line)`,
+        [saved.id,firstSpend.batchId,sources.spend.map(row => row.rowNumber)]);
+      }
+      await audit(client, input.initiativeId, 'saving_created', user, { id: saved.id, period: input.period, ...calculated });
+      return saved;
     });
     return reply.code(201).send(saving);
   });
@@ -87,12 +53,15 @@ export function closingRoutes(server: FastifyInstance, pool: Pool | null) {
       if (saving.status !== 'draft') throw new HttpError(409, 'Este resultado já foi revisado.');
       if (!user.local && saving.actor === user.id) throw new HttpError(403, 'A revisão deve ser feita por outra pessoa.');
       if (review.decision === 'approved' && saving.spend_batch_id) {
-        await client.query('SELECT 1 FROM vd_spend_lines WHERE batch_id=$1 AND row_number=$2 FOR UPDATE',
-          [saving.spend_batch_id,saving.spend_row_number]);
-        const overlap = await client.query(`SELECT 1 FROM vd_savings s WHERE s.status='approved' AND s.category=$1 AND s.nature=$2
-          AND s.spend_batch_id=$3 AND s.spend_row_number=$4 AND s.id IS DISTINCT FROM $5
-          AND NOT EXISTS (SELECT 1 FROM vd_savings revision WHERE revision.supersedes=s.id AND revision.status='approved')`,
-        [saving.category,saving.nature,saving.spend_batch_id,saving.spend_row_number,saving.supersedes]);
+        await client.query(`SELECT 1 FROM vd_spend_lines sp JOIN vd_saving_spend_links own
+          ON (own.batch_id,own.row_number)=(sp.batch_id,sp.row_number) WHERE own.saving_id=$1
+          ORDER BY sp.batch_id,sp.row_number FOR UPDATE OF sp`, [savingId]);
+        const overlap = await client.query(`SELECT 1 FROM vd_saving_spend_links own
+          JOIN vd_saving_spend_links other ON (other.batch_id,other.row_number)=(own.batch_id,own.row_number)
+          JOIN vd_savings s ON s.id=other.saving_id WHERE own.saving_id=$1 AND s.status='approved' AND s.category=$2
+          AND s.nature=$3 AND s.id IS DISTINCT FROM $4
+          AND NOT EXISTS (SELECT 1 FROM vd_savings revision WHERE revision.supersedes=s.id AND revision.status='approved') LIMIT 1`,
+        [savingId,saving.category,saving.nature,saving.supersedes]);
         if (overlap.rowCount && !review.overlapConfirmed) {
           throw new HttpError(409, 'Este SPEND já sustenta outro resultado aprovado. Revise a alocação e confirme a sobreposição com justificativa.');
         }
@@ -102,6 +71,21 @@ export function closingRoutes(server: FastifyInstance, pool: Pool | null) {
       await audit(client, saving.initiative_id, 'saving_reviewed', user, { id: savingId, ...review });
       return { status: review.decision };
     });
+  });
+
+  server.get('/api/savings/:id/memory', async request => {
+    const savingId = id.parse((request.params as { id: unknown }).id);
+    const database = db(pool);
+    const result = await database.query(`SELECT s.id,s.initiative_id AS "initiativeId",s.period,s.category,s.method,s.nature,s.status,
+      s.brl,s.usd,s.fx,s.fx_source AS "fxSource",s.evidence,s.inputs,s.supersedes,s.actor,s.reviewer,
+      s.review_note AS "reviewNote",s.reviewed_at AS "reviewedAt",s.created_at AS "createdAt",m.snapshot AS memory,
+      s.negotiation_id AS "negotiationId",s.spend_batch_id AS "spendBatchId",s.spend_row_number AS "spendRowNumber",
+      b.filename AS "spendFile" FROM vd_savings s LEFT JOIN vd_saving_memories m ON m.saving_id=s.id
+      LEFT JOIN vd_imports b ON b.id=s.spend_batch_id WHERE s.id=$1`, [savingId]);
+    if (!result.rowCount) throw new HttpError(404, 'Resultado não encontrado.');
+    const publications = await database.query(`SELECT c.id,c.period,c.version FROM vd_closing_items i
+      JOIN vd_closings c ON c.id=i.closing_id WHERE i.saving_id=$1 ORDER BY c.period DESC,c.version DESC`, [savingId]);
+    return { ...result.rows[0], publications: publications.rows };
   });
 
   server.get('/api/closings', async () => (await db(pool).query(`SELECT c.id,c.period,c.version,c.actor,c.created_at AS "createdAt",
@@ -119,8 +103,9 @@ export function closingRoutes(server: FastifyInstance, pool: Pool | null) {
         s.negotiation_id AS "negotiationId",s.spend_batch_id AS "spendBatchId",s.spend_row_number AS "spendRowNumber",
         b.filename AS "spendFile",sp.document AS "spendDocument",COALESCE(sp.contract,n.contract) AS contract,
         COALESCE(sp.purchase_order,n.purchase_order) AS "purchaseOrder",COALESCE(sp.order_item,n.order_item) AS "orderItem",
-        sp.amount AS "spendAmount",sp.currency AS "spendCurrency"
+        sp.amount AS "spendAmount",sp.currency AS "spendCurrency",m.snapshot AS memory
         FROM vd_savings s JOIN vd_initiatives i ON i.id=s.initiative_id
+        LEFT JOIN vd_saving_memories m ON m.saving_id=s.id
         LEFT JOIN vd_negotiations n ON n.id=s.negotiation_id
         LEFT JOIN vd_spend_lines sp ON sp.batch_id=s.spend_batch_id AND sp.row_number=s.spend_row_number
         LEFT JOIN vd_imports b ON b.id=s.spend_batch_id
@@ -128,16 +113,17 @@ export function closingRoutes(server: FastifyInstance, pool: Pool | null) {
         AND NOT EXISTS (SELECT 1 FROM vd_savings revision WHERE revision.supersedes=s.id AND revision.status='approved')
         ORDER BY i.number,s.period,s.category,s.nature,s.id`, [params.period.slice(0,4) + '-01',params.period]);
       if (!result.rowCount) throw new HttpError(409, 'Não há resultados aprovados até essa competência.');
-      const digest = fingerprint(JSON.stringify(result.rows));
+      const rows = result.rows.map(({ memory, ...previousFields }) => memory ? { ...previousFields, memory } : previousFields);
+      const digest = fingerprint(JSON.stringify(rows));
       const previous = await client.query('SELECT id,period,version FROM vd_closings WHERE period=$1 AND fingerprint=$2', [params.period,digest]);
       if (previous.rowCount) return { ...previous.rows[0], repeated: true };
       const created = (await client.query(`INSERT INTO vd_closings(period,version,fingerprint,actor)
         SELECT $1,COALESCE(max(version),0)+1,$2,$3 FROM vd_closings WHERE period=$1 RETURNING id,period,version`,
       [params.period,digest,user.id])).rows[0];
-      for (let offset = 0; offset < result.rows.length; offset += 1000) {
+      for (let offset = 0; offset < rows.length; offset += 1000) {
         await client.query(`INSERT INTO vd_closing_items(closing_id,saving_id,row_data)
           SELECT $1,(row_data->>'id')::uuid,row_data FROM jsonb_array_elements($2::jsonb) row_data`,
-        [created.id,JSON.stringify(result.rows.slice(offset, offset + 1000))]);
+        [created.id,JSON.stringify(rows.slice(offset, offset + 1000))]);
       }
       for (const initiativeId of new Set<string>(result.rows.map(row => row.initiativeId))) {
         await audit(client, initiativeId, 'closing_published', user, created);
@@ -173,7 +159,7 @@ type Frozen = { id: string; initiativeId: string; initiativeNumber: string; titl
   category: keyof typeof categoryLabels; nature: 'actual' | 'forecast'; period: string; brl: string; usd: string; method: string; fx: string;
   fxSource: string; evidence: string; inputs: unknown; reviewer: string; reviewNote: string; negotiationId: string | null; spendBatchId: string | null;
   spendRowNumber: number | null; spendFile: string | null; spendDocument: string | null; contract: string | null;
-  purchaseOrder: string | null; orderItem: string | null; spendAmount: string | null; spendCurrency: string | null };
+  purchaseOrder: string | null; orderItem: string | null; spendAmount: string | null; spendCurrency: string | null; memory?: CalculationMemory };
 
 function buildBenefits(closing: { period: string; version: number; created_at: Date }, rows: Frozen[]) {
   const workbook = new ExcelJS.Workbook();
@@ -184,9 +170,17 @@ function buildBenefits(closing: { period: string; version: number; created_at: D
   const base = sheet(workbook, 'Base', ['ID Hub','Zycus','Iniciativa','Comprador','Área','Categoria','Natureza',
     ...monthLabels.map(m => m + ' BRL'), 'Acumulado BRL', ...monthLabels.map(m => m + ' USD'), 'Acumulado USD'],
   [16,18,48,24,24,19,17]);
+  const hasMemory = rows.some(row => row.memory);
   const trace = sheet(workbook, 'Memória de cálculo', ['Resultado', 'ID Hub','Zycus','Competência','Categoria','Natureza','Método','BRL','USD','BRL por USD',
     'Fonte do câmbio','Negociação','Lote SPEND','Linha SPEND','Arquivo SPEND','Documento SPEND','Contrato','PO','Item','Valor SPEND','Moeda SPEND',
-    'Evidência','Premissas','Revisor','Nota da revisão'], [38,16,18,16]);
+    'Evidência','Premissas','Revisor','Nota da revisão', ...(hasMemory ?
+      ['Referência da metodologia','Motor','Expressão','Arredondamento','Versão da iniciativa','Resultado anterior',
+        'Arquivo negociação','Aba negociação','Linha negociação','SHA-256 negociação'] : [])],
+  [38,16,18,16]);
+  const steps = hasMemory ? sheet(workbook,'Etapas do cálculo',
+    ['Resultado','Competência','Etapa','Valor decimal','Unidade'],[38,16,50,44,14]) : undefined;
+  const spendTrace = hasMemory ? sheet(workbook,'Fontes SPEND',['Resultado','Competência','Lote','Origem','Arquivo','Aba','Linha','Documento',
+    'Fornecedor','Material','Contrato','PO','Item','Valor de origem','Moeda','SHA-256'],[38,16,38,25,32]) : undefined;
   const reference = sheet(workbook, 'Publicação', ['Campo','Valor'], [30,52]);
   reference.addRows([['Competência de corte',closing.period],['Versão',closing.version],['Publicação',closing.created_at]]);
 
@@ -202,7 +196,18 @@ function buildBenefits(closing: { period: string; version: number; created_at: D
       row.nature === 'actual' ? 'Realizado' : 'Projeção',row.method,Number(row.brl),Number(row.usd),Number(row.fx),
       row.fxSource,row.negotiationId,row.spendBatchId,row.spendRowNumber,row.spendFile,row.spendDocument,row.contract,
       row.purchaseOrder,row.orderItem,row.spendAmount === null ? null : Number(row.spendAmount),row.spendCurrency,
-      row.evidence,JSON.stringify(row.inputs),row.reviewer,row.reviewNote]);
+      row.evidence,JSON.stringify(row.inputs),row.reviewer,row.reviewNote,...(hasMemory ? [
+        row.memory?.methodologyRef,row.memory?.engine,row.memory?.formula,row.memory?.rounding,row.memory?.initiative.version,
+        row.memory?.previousResultId,row.memory?.negotiation?.filename,row.memory?.negotiation?.sheet,row.memory?.negotiation?.rowNumber,
+        row.memory?.negotiation?.sha256] : [])]);
+    row.memory?.steps.forEach(step => steps?.addRow([row.id,row.period,step.label,step.value,step.unit]));
+    if (row.memory) {
+      for (const sp of row.memory.spend) spendTrace?.addRow([row.id,row.period,sp.batchId,sp.source,sp.filename,sp.sheet,sp.rowNumber,
+        sp.document,sp.supplier,sp.material,sp.contract,sp.purchaseOrder,sp.orderItem,sp.amount,sp.currency,sp.sha256]);
+    } else if (row.spendBatchId) {
+      spendTrace?.addRow([row.id,row.period,row.spendBatchId,null,row.spendFile,null,row.spendRowNumber,row.spendDocument,null,null,
+        row.contract,row.purchaseOrder,row.orderItem,row.spendAmount,row.spendCurrency]);
+    }
   }
   const totals = new Map<string, Decimal>();
   for (const { row, brl, usd } of groups.values()) {
@@ -236,6 +241,8 @@ function buildBenefits(closing: { period: string; version: number; created_at: D
   for (let col = 8; col <= 33; col++) base.getColumn(col).numFmt = '#,##0.00;[Red](#,##0.00)';
   for (const col of [8,9,20]) trace.getColumn(col).numFmt = '#,##0.00';
   base.autoFilter = { from: 'A1', to: `AG${end}` };
-  trace.autoFilter = { from: 'A1', to: `Y${Math.max(2, trace.rowCount)}` };
+  trace.autoFilter = { from: 'A1', to: `${hasMemory ? 'AI' : 'Y'}${Math.max(2, trace.rowCount)}` };
+  if (steps) steps.autoFilter = { from: 'A1', to: `E${Math.max(2, steps.rowCount)}` };
+  if (spendTrace) spendTrace.autoFilter = { from: 'A1', to: `P${Math.max(2, spendTrace.rowCount)}` };
   return workbook;
 }

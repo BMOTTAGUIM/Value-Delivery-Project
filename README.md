@@ -156,7 +156,9 @@ Cada Saving deve ser identificável e rastreável até os documentos e eventos q
 
 ## Estado do projeto
 
-O primeiro recorte do Hub está implementado. A tela inicial lista as iniciativas persistidas no PostgreSQL. A aplicação gera os modelos de importação, valida e aplica lotes comerciais e de SPEND, registra resultados mensais, permite revisão e publica versões do Benefits Reporting e da memória de cálculo em Excel.
+O primeiro recorte do Hub está implementado. A tela inicial lista as iniciativas persistidas no PostgreSQL. A aplicação gera os modelos de importação, valida e aplica lotes comerciais e de SPEND, registra resultados mensais, permite revisão e publica versões do Benefits Reporting em Excel.
+
+Em **Iniciativa → Resultados → Ver memória**, o Hub exibe a referência da metodologia, os insumos, as etapas do cálculo, o câmbio, o arredondamento e as origens da negociação e do SPEND. A publicação preserva esses dados no Excel. Correções criam outro resultado com vínculo à versão anterior.
 
 O Zycus tem acompanhamento manual, preparação de dados em planilha e um contrato JSON para um conector autorizado. A planilha de preparação usa o layout do Hub. A homologação do template oficial, da integração corporativa e das metodologias do Ketra segue em aberto. Os cálculos de diferença e reajuste geram resultados para revisão com premissas explícitas, e Cash pode ser registrado com valor declarado e evidência.
 

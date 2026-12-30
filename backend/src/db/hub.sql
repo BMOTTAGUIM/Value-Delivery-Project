@@ -114,6 +114,48 @@ CREATE INDEX IF NOT EXISTS vd_savings_initiative ON vd_savings(initiative_id, cr
 CREATE INDEX IF NOT EXISTS vd_savings_period ON vd_savings(period, status);
 CREATE UNIQUE INDEX IF NOT EXISTS vd_savings_revision ON vd_savings(supersedes) WHERE status <> 'rejected';
 
+CREATE TABLE IF NOT EXISTS vd_saving_spend_links (
+  saving_id UUID NOT NULL REFERENCES vd_savings(id),
+  batch_id UUID NOT NULL,
+  row_number INTEGER NOT NULL,
+  PRIMARY KEY (saving_id, batch_id, row_number),
+  FOREIGN KEY (batch_id, row_number) REFERENCES vd_spend_lines(batch_id, row_number)
+);
+
+CREATE INDEX IF NOT EXISTS vd_saving_spend_source ON vd_saving_spend_links(batch_id, row_number);
+
+INSERT INTO vd_saving_spend_links(saving_id, batch_id, row_number)
+SELECT id, spend_batch_id, spend_row_number FROM vd_savings
+WHERE spend_batch_id IS NOT NULL
+ON CONFLICT DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS vd_saving_memories (
+  saving_id UUID PRIMARY KEY REFERENCES vd_savings(id),
+  snapshot JSONB NOT NULL CHECK (jsonb_typeof(snapshot) = 'object'),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE OR REPLACE FUNCTION vd_guard_saving_memory() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'A memória de cálculo e seus vínculos são permanentes.' USING ERRCODE = '55000';
+END;
+$$;
+
+DO $$
+BEGIN
+  CREATE TRIGGER vd_saving_memories_immutable BEFORE UPDATE OR DELETE ON vd_saving_memories
+  FOR EACH ROW EXECUTE FUNCTION vd_guard_saving_memory();
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$
+BEGIN
+  CREATE TRIGGER vd_saving_spend_links_immutable BEFORE UPDATE OR DELETE ON vd_saving_spend_links
+  FOR EACH ROW EXECUTE FUNCTION vd_guard_saving_memory();
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
 CREATE TABLE IF NOT EXISTS vd_closings (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   period CHAR(7) NOT NULL,

@@ -78,8 +78,13 @@ export function initiativeRoutes(server: FastifyInstance, pool: Pool | null) {
         FROM vd_negotiations n JOIN vd_imports b ON b.id=n.batch_id WHERE n.initiative_id=$1 ORDER BY b.created_at DESC,n.row_number`, [initiativeId]),
       database.query(`SELECT s.id,s.period,s.category,s.method,s.nature,s.status,s.brl,s.usd,s.fx,s.evidence,s.inputs,
         s.fx_source AS "fxSource",s.actor,s.reviewer,s.review_note AS "reviewNote",s.supersedes,s.created_at AS "createdAt",
-        s.spend_batch_id AS "spendBatchId",s.spend_row_number AS "spendRowNumber",b.filename AS "spendFile"
-        FROM vd_savings s LEFT JOIN vd_imports b ON b.id=s.spend_batch_id WHERE s.initiative_id=$1 ORDER BY s.period DESC,s.created_at DESC`, [initiativeId]),
+        s.negotiation_id AS "negotiationId",s.spend_batch_id AS "spendBatchId",s.spend_row_number AS "spendRowNumber",
+        b.filename AS "spendFile",m.snapshot->>'methodologyRef' AS "methodologyRef",
+        COALESCE(links.rows,ARRAY[]::integer[]) AS "spendRowNumbers"
+        FROM vd_savings s LEFT JOIN vd_imports b ON b.id=s.spend_batch_id LEFT JOIN vd_saving_memories m ON m.saving_id=s.id
+        LEFT JOIN LATERAL (SELECT array_agg(row_number ORDER BY row_number) AS rows FROM vd_saving_spend_links
+          WHERE saving_id=s.id) links ON true
+        WHERE s.initiative_id=$1 ORDER BY s.period DESC,s.created_at DESC`, [initiativeId]),
       database.query(`SELECT a.id,a.operation,a.channel,a.external_ref AS "externalRef",a.saving_id AS "savingId",
         a.closing_id AS "closingId",a.created_at AS "createdAt",s.period,s.brl,s.usd,c.version AS "closingVersion",
         COALESCE(events.items,'[]') AS events FROM vd_zycus_attempts a

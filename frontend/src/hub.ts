@@ -8,6 +8,7 @@ export type Saving = {
   id: string; period: string; category: string; method: string; nature: string; status: string;
   brl: string; usd: string; fx: string; fxSource: string; evidence: string; reviewNote?: string;
   actor: string; reviewer?: string; spendFile?: string; spendRowNumber?: number; supersedes?: string;
+  negotiationId?: string | null; spendBatchId?: string | null; spendRowNumbers?: number[]; methodologyRef?: string | null;
 };
 export type Closing = { id: string; period: string; version: number; rowCount: number; createdAt: string };
 export type ImportBatch = {

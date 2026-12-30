@@ -138,6 +138,7 @@ test('fluxo PostgreSQL: cadastro, XLSX, SPEND, fechamento, revisão e retorno do
 
     const spend = await template('/api/imports/template/spend');
     spend.getWorksheet('SPEND').addRow(['DOC-1','0003','00045','000001','001','00010','BRL',1000]);
+    spend.getWorksheet('SPEND').addRow(['DOC-2','0003','00045','000001','002','00020','BRL',300]);
     const spendBatch = await upload(spend,'kind=spend&period=2026-10&source=BI');
     const duplicate = await upload(spend,'kind=spend&period=2026-10&source=BI',200);
     assert.equal(duplicate.id,spendBatch.id);
@@ -145,12 +146,31 @@ test('fluxo PostgreSQL: cadastro, XLSX, SPEND, fechamento, revisão e retorno do
     assert.equal((await call('GET',`/api/imports/${spendBatch.id}/spend?q=000001`))[0].amount,'1000.000000');
 
     const input = { initiativeId: initiative.id, period:'2026-10',category:'ebitda',method:'baseline',nature:'actual',
-      fx:'5.00',fxSource:'Fonte de teste',evidence:'Método de teste',negotiationId:detail.negotiations[0].id,
-      spend:{batchId:spendBatch.id,rowNumber:2},calculation:{mode:'difference',reference:'100',negotiated:'95',quantity:'20'} };
+      fx:'5.00',fxSource:'Fonte de teste',methodologyRef:'Procedimento sintético v1',evidence:'Evidência de teste',
+      negotiationId:detail.negotiations[0].id, spend:{batchId:spendBatch.id,rowNumbers:[3,2]},
+      calculation:{mode:'difference',reference:'100',negotiated:'95',quantity:'20'} };
+    await call('POST','/api/savings',{ ...input,spend:{batchId:spendBatch.id,rowNumbers:[2,2]} },400);
+    await call('POST','/api/savings',{ ...input,spend:{batchId:spendBatch.id,rowNumbers:[2,9]} },400);
     const saving = await call('POST','/api/savings',input,201);
     assert.equal(saving.brl,'100.00');
+    const memoryPath = `/api/savings/${saving.id}/memory`;
+    const recorded = (await call('GET',memoryPath)).memory;
+    assert.equal(recorded.methodologyRef,'Procedimento sintético v1');
+    assert.equal(recorded.initiative.version,2);
+    assert.equal(recorded.negotiation.sha256,batch.sha256);
+    assert.deepEqual(recorded.spend.map(row => row.rowNumber),[2,3]);
+    assert.deepEqual(recorded.spend.map(row => row.sha256),[spendBatch.sha256,spendBatch.sha256]);
+    assert.equal(recorded.exchange.direction,'brl_to_usd');
+    assert.equal(recorded.steps[0].value,'5');
+    await assert.rejects(pool.query('UPDATE vd_saving_memories SET snapshot=$1 WHERE saving_id=$2',['{}',saving.id]),
+      { code: '55000' });
+    await assert.rejects(pool.query('DELETE FROM vd_saving_spend_links WHERE saving_id=$1',[saving.id]),
+      { code: '55000' });
     await call('POST','/api/closings',{period:'2026-10'},409);
     await call('POST',`/api/savings/${saving.id}/review`,{decision:'approved',note:'Conferido'});
+    const overlap = await call('POST','/api/savings',{ ...input,spend:{batchId:spendBatch.id,rowNumber:3} },201);
+    await call('POST',`/api/savings/${overlap.id}/review`,{decision:'approved',note:'Revisão sem confirmação'},409);
+    await call('POST',`/api/savings/${overlap.id}/review`,{decision:'rejected',note:'SPEND já alocado'});
     const closing = await call('POST','/api/closings',{period:'2026-10'},201);
     assert.equal((await call('POST','/api/closings',{period:'2026-10'})).id,closing.id);
     const report = await template(`/api/closings/${closing.id}/benefits.xlsx`);
@@ -158,6 +178,11 @@ test('fluxo PostgreSQL: cadastro, XLSX, SPEND, fechamento, revisão e retorno do
     assert.equal(report.getWorksheet('Base').getCell('AG2').result,20);
     assert.equal(report.getWorksheet('Resumo').getCell('B2').result,100);
     assert.equal(report.getWorksheet('Memória de cálculo').getCell('Q2').value,'000001');
+    assert.equal(report.getWorksheet('Memória de cálculo').getCell('Z2').value,'Procedimento sintético v1');
+    assert.equal(report.getWorksheet('Etapas do cálculo').getCell('D2').value,'5');
+    assert.equal(report.getWorksheet('Fontes SPEND').getCell('H3').value,'DOC-2');
+    assert.equal(report.getWorksheet('Fontes SPEND').getCell('P3').value,spendBatch.sha256);
+    assert.deepEqual((await call('GET',memoryPath)).publications.map(item => item.id),[closing.id]);
 
     const handoff = await call('GET',`/api/zycus/handoff/${closing.id}`);
     assert.equal(handoff.rows[0].savingId,saving.id);
@@ -180,8 +205,30 @@ test('fluxo PostgreSQL: cadastro, XLSX, SPEND, fechamento, revisão e retorno do
     await call('POST',`/api/savings/${revision.id}/review`,{decision:'approved',note:'Correção validada'});
     const next = await call('POST','/api/closings',{period:'2026-10'},201);
     assert.equal(next.version,2);
-    assert.equal((await call('GET',`/api/closings/${closing.id}/results`))[0].brl,'100.00');
+    const oldResult = (await call('GET',`/api/closings/${closing.id}/results`))[0];
+    assert.equal(oldResult.brl,'100.00');
+    assert.deepEqual(oldResult.memory,recorded);
     assert.equal((await call('GET',`/api/closings/${next.id}/results`))[0].brl,'125.00');
+    assert.equal((await call('GET',`/api/savings/${revision.id}/memory`)).memory.previousResultId,saving.id);
+    assert.deepEqual((await call('GET',memoryPath)).memory,recorded);
+
+    const historical = (await pool.query(`INSERT INTO vd_savings(initiative_id,period,category,method,nature,brl,usd,fx,
+      fx_source,evidence,inputs,spend_batch_id,spend_row_number,actor)
+      VALUES ($1,'2026-10','ebitda','baseline','forecast',10,2,5,'Teste','Fonte histórica','{"mode":"declared"}',$2,2,'tester') RETURNING id`,
+    [initiative.id,spendBatch.id])).rows[0];
+    await pool.query(hub);
+    const legacyMemory = await call('GET',`/api/savings/${historical.id}/memory`);
+    assert.equal(legacyMemory.memory,null);
+    assert.equal(legacyMemory.spendRowNumber,2);
+    assert.equal((await pool.query('SELECT 1 FROM vd_saving_spend_links WHERE saving_id=$1',[historical.id])).rowCount,1);
+
+    const { memory: _, ...historicalRow } = oldResult;
+    const historicalClosing = (await pool.query(`INSERT INTO vd_closings(period,version,fingerprint,actor)
+      VALUES ('2026-10',3,$1,'tester') RETURNING id`,['a'.repeat(64)])).rows[0];
+    await pool.query('INSERT INTO vd_closing_items(closing_id,saving_id,row_data) VALUES ($1,$2,$3)',
+      [historicalClosing.id,saving.id,JSON.stringify(historicalRow)]);
+    const legacyReport = await template(`/api/closings/${historicalClosing.id}/benefits.xlsx`);
+    assert.deepEqual(legacyReport.worksheets.map(tab => tab.name),['Resumo','Base','Memória de cálculo','Publicação']);
   } finally {
     if (app) await app.close();
     else await pool.end();

@@ -138,6 +138,22 @@ dd { margin: 4px 0; font-weight: 620; font-size: 14px; }
 .attempts { padding: 0 20px 16px; }
 .attempt { border-top: 1px solid var(--line); padding: 12px 0 2px; }
 .preview .button { margin-top: 10px; }
+.spend-picker { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 7px; padding: 9px 12px; }
+.spend-picker legend { color: #3d596a; font-size: 13px; font-weight: 650; }
+.spend-options { max-height: 150px; overflow: auto; margin-top: 8px; }
+.spend-options .checkbox { min-height: 32px; gap: 8px; }
+.spend-selection { margin-top: 8px; }
+.memory { overflow-wrap: anywhere; }
+.memory section { border-top: 1px solid var(--line); padding-top: 12px; }
+.memory h3 { font-size: 15px; margin-bottom: 8px; }
+.memory .details { margin: 5px 0; }
+.memory .description { margin: 0; }
+.memory td details, .memory .file-origin details { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.memory summary { cursor: pointer; }
+.memory .file-origin small { display: block; color: var(--muted); }
+.calculation-steps { margin: 6px 0 0; padding-left: 21px; font-size: 13px; }
+.calculation-steps li { margin-bottom: 7px; }
+.calculation-steps li strong { display: block; }
 .sr-only, .skip-link:not(:focus) { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
 .skip-link:focus { position: fixed; z-index: 5; top: 4px; left: 4px; padding: 10px; background: #fff; color: #111; }
 @media (max-width: 1070px) {

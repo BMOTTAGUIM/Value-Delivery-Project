@@ -5,6 +5,7 @@ import {
 } from './hub';
 import { Blank, ErrorMessage, Field, fields, Header, Modal, Options, Status, useAction } from './ui';
 import { InitiativeForm } from './pages';
+import { CalculationMemory } from './CalculationMemory';
 
 type Negotiation = { id: string; reference: string; method: string; supplier?: string; contract?: string; purchaseOrder?: string;
   orderItem?: string; material?: string; filename: string; rowNumber: number; currency: string; negotiated?: string };
@@ -19,7 +20,9 @@ const natureLabels: Record<string,string> = { actual: 'Realizado', forecast: 'Pr
 function SavingForm({ initiative, previous, close, complete }: ModalProps & { initiative: Detail; previous?: Saving }) {
   const [method, setMethod] = useState(previous?.method ?? 'baseline');
   const [mode,setMode] = useState('declared');
-  const [batch,setBatch] = useState('');
+  const [batch,setBatch] = useState(previous?.spendBatchId ?? '');
+  const [selectedRows,setSelectedRows] = useState(previous?.spendRowNumbers ?? []);
+  const [spendError,setSpendError] = useState('');
   const [query,setQuery] = useState('');
   const [search,setSearch] = useState('');
   const [period,setPeriod] = useState(previous?.period ?? currentPeriod());
@@ -30,8 +33,26 @@ function SavingForm({ initiative, previous, close, complete }: ModalProps & { in
   const modes: Record<string,string> = { declared: 'Valor declarado' };
   if (difference) modes.difference = 'Diferença × quantidade elegível';
   if (method === 'adjustment') modes.adjustment = 'Base elegível × diferença de reajuste';
+
+  function chooseBatch(value: string) {
+    setBatch(value);
+    setSelectedRows([]);
+    setQuery('');
+    setSearch('');
+    setSpendError('');
+  }
+
+  function toggleRow(row: number) {
+    setSelectedRows(rows => rows.includes(row) ? rows.filter(number => number !== row) : [...rows,row].sort((a,b) => a-b));
+    setSpendError('');
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     const read = fields(event);
+    if (batch && !selectedRows.length) {
+      setSpendError('Selecione pelo menos uma linha deste lote ou desvincule o lote.');
+      return;
+    }
     const calculation = mode === 'difference' ? {
       mode, reference: decimal(read('reference')), negotiated: decimal(read('negotiated')), quantity: decimal(read('quantity'))
     } : mode === 'adjustment' ? {
@@ -39,8 +60,9 @@ function SavingForm({ initiative, previous, close, complete }: ModalProps & { in
     } : { mode, amount: decimal(read('amount')), currency: read('currency') };
     const success = await action.run(() => send('/savings', {
       initiativeId: initiative.id, period, category: previous?.category ?? read('category'), nature: previous?.nature ?? read('nature'),
-      method, fx: decimal(read('fx')), fxSource: read('fxSource'), evidence: read('evidence'), calculation,
-      negotiationId: read('negotiation') || undefined, spend: batch ? { batchId: batch, rowNumber: Number(read('spendRow')) } : undefined,
+      method, fx: decimal(read('fx')), fxSource: read('fxSource'),
+      methodologyRef: read('methodologyRef'), evidence: read('evidence'), calculation,
+      negotiationId: read('negotiation') || undefined, spend: batch ? { batchId: batch, rowNumbers: selectedRows } : undefined,
       supersedes: previous?.id
     }));
     if (success) complete();
@@ -49,11 +71,11 @@ function SavingForm({ initiative, previous, close, complete }: ModalProps & { in
     <form className="dialog-form" onSubmit={submit}>
       <p className="muted">O resultado fica em revisão até ser validado. Use a metodologia e a evidência aplicáveis à competência.</p>
       <div className="fields">
-        <Field label="Competência"><input type="month" required value={period} disabled={!!previous} onChange={e => { setPeriod(e.target.value); setBatch(''); }} /></Field>
+        <Field label="Competência"><input type="month" required value={period} disabled={!!previous} onChange={e => { setPeriod(e.target.value); chooseBatch(''); }} /></Field>
         <Field label="Categoria"><select name="category" disabled={!!previous} defaultValue={previous?.category ?? initiative.category}><Options options={categoryLabels} /></select></Field>
         <Field label="Natureza"><select name="nature" disabled={!!previous} defaultValue={previous?.nature ?? 'actual'}><Options options={natureLabels} /></select></Field>
-        <Field label="Método"><select value={method} onChange={e => { setMethod(e.target.value); setMode('declared'); }}><Options options={methodLabels} /></select></Field>
-        <Field label="Forma de cálculo" wide><select value={mode} onChange={e => setMode(e.target.value)}><Options options={modes} /></select></Field>
+        <Field label="Método"><select aria-label="Método" value={method} onChange={e => { setMethod(e.target.value); setMode('declared'); }}><Options options={methodLabels} /></select></Field>
+        <Field label="Forma de cálculo" wide><select aria-label="Forma de cálculo" value={mode} onChange={e => setMode(e.target.value)}><Options options={modes} /></select></Field>
         {mode === 'declared' && <><Field label="Valor"><input name="amount" inputMode="decimal" required placeholder="0,00" /></Field>
           <Field label="Moeda"><select name="currency"><option>BRL</option><option>USD</option></select></Field></>}
         {mode === 'difference' && <><Field label="Referência em BRL"><input name="reference" inputMode="decimal" required /></Field>
@@ -64,19 +86,31 @@ function SavingForm({ initiative, previous, close, complete }: ModalProps & { in
           <Field label="Percentual contratado"><input name="negotiatedRate" inputMode="decimal" required placeholder="4 para 4%" /></Field></>}
         <Field label="Taxa em BRL por USD"><input name="fx" inputMode="decimal" required defaultValue={previous?.fx} /></Field>
         <Field label="Fonte do câmbio"><input name="fxSource" maxLength={500} required defaultValue={previous?.fxSource} /></Field>
-        <Field label="Negociação relacionada" wide><select name="negotiation"><option value="">Sem negociação vinculada</option>
+        <Field label="Negociação relacionada" wide><select name="negotiation" defaultValue={previous?.negotiationId ?? ''}><option value="">Sem negociação vinculada</option>
           {initiative.negotiations.map(item => <option value={item.id} key={item.id}>{item.reference} · {methodLabels[item.method]} · {item.filename}</option>)}</select></Field>
-        <Field label="Lote de SPEND" wide><select value={batch} onChange={e => { setBatch(e.target.value); setQuery(''); setSearch(''); }}>
+        <Field label="Lote de SPEND" wide><select aria-label="Lote de SPEND" value={batch} onChange={e => chooseBatch(e.target.value)}>
           <option value="">Sem linha de SPEND vinculada</option>
           {batches.data?.filter(item => item.kind === 'spend' && item.period === period && item.status === 'applied').map(item =>
             <option key={item.id} value={item.id}>{item.filename} · {dateLabel(item.createdAt)}</option>)}
         </select></Field>
-        {batch && <><Field label="Pesquisar no SPEND"><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Documento, contrato ou PO" /></Field>
+        {batch && <><Field label="Pesquisar no SPEND"><input value={query} onChange={e => setQuery(e.target.value)}
+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); setSearch(query); } }} placeholder="Documento, contrato ou PO" /></Field>
           <div className="align-end"><button className="button secondary" type="button" onClick={() => setSearch(query)}>Filtrar linhas</button></div>
-          <Field label="Linha de SPEND" wide><select name="spendRow" required defaultValue=""><option value="">Selecione uma linha</option>
-            {spend.data?.map(row => <option key={row.rowNumber} value={row.rowNumber}>{row.rowNumber} · {row.document} · {row.contract ?? row.purchaseOrder} · {row.amount} {row.currency}</option>)}</select></Field>
-          <ErrorMessage message={spend.error} /></>}
-        <Field label="Referência da metodologia e evidência" wide><textarea name="evidence" rows={2} maxLength={2000} required defaultValue={previous?.evidence} /></Field>
+          <fieldset className="field-wide spend-picker"><legend>Linhas de SPEND vinculadas</legend>
+            <p className="muted" role="status">{selectedRows.length} {selectedRows.length === 1 ? 'linha selecionada' : 'linhas selecionadas'}. A busca mostra até 50 linhas.</p>
+            {!!selectedRows.length && <div className="actions spend-selection">{selectedRows.map(row =>
+              <button className="button secondary small" key={row} type="button" aria-label={`Remover linha ${row}`} onClick={() => toggleRow(row)}>Linha {row} ×</button>)}</div>}
+            {spend.pending && <p className="muted">Buscando linhas…</p>}
+            {spend.data?.length === 0 && <p className="muted">Nenhuma linha encontrada.</p>}
+            <div className="spend-options">{spend.data?.map(row =>
+              <label className="checkbox" key={row.rowNumber}><input type="checkbox" checked={selectedRows.includes(row.rowNumber)}
+                onChange={() => toggleRow(row.rowNumber)} />
+                Linha {row.rowNumber} · {row.document} · {row.contract ?? row.purchaseOrder} · {row.amount} {row.currency}</label>)}</div>
+            <ErrorMessage message={spendError || spend.error} />
+          </fieldset></>}
+        <Field label="Referência da metodologia" wide><input name="methodologyRef" maxLength={300} required
+          defaultValue={previous?.methodologyRef ?? ''} placeholder="Procedimento, versão ou referência validada" /></Field>
+        <Field label="Evidência do cálculo" wide><textarea name="evidence" rows={2} maxLength={2000} required defaultValue={previous?.evidence} /></Field>
       </div><ErrorMessage message={action.error} />
       <div className="dialog-actions"><button className="button secondary" type="button" onClick={close}>Cancelar</button>
         <button className="button primary" disabled={action.pending}>{action.pending ? 'Registrando…' : 'Registrar para revisão'}</button></div>
@@ -96,7 +130,7 @@ function ReviewForm({ saving, close, complete }: ModalProps & { saving: Saving }
     <p className="muted">{periodLabel(saving.period)} · {money(saving.brl,'BRL')} · {money(saving.usd,'USD')}</p>
     <Field label="Decisão"><select name="decision"><option value="approved">Validar</option><option value="rejected">Rejeitar</option></select></Field>
     <Field label="Justificativa da revisão"><textarea name="note" required rows={3} maxLength={2000} /></Field>
-    <label className="checkbox"><input name="overlap" type="checkbox" /> Conferi a alocação se houver reutilização da linha de SPEND</label>
+    <label className="checkbox"><input name="overlap" type="checkbox" /> Conferi a alocação se houver reutilização de linhas de SPEND</label>
     <ErrorMessage message={action.error} /><div className="dialog-actions"><button type="button" className="button secondary" onClick={close}>Cancelar</button>
       <button className="button primary" disabled={action.pending}>Salvar revisão</button></div>
   </form></Modal>;
@@ -160,6 +194,7 @@ export function InitiativeDetail({ id, tab, canEdit, canReview, canZycus }: {
   const result = useData<Detail>('/initiatives/' + id);
   const [dialog,setDialog] = useState('');
   const [saving,setSaving] = useState<Saving>();
+  const [memoryId,setMemoryId] = useState('');
   const [attempt,setAttempt] = useState<ZycusAttempt>();
   const active = tab ?? 'geral';
   const item = result.data;
@@ -194,10 +229,11 @@ export function InitiativeDetail({ id, tab, canEdit, canReview, canZycus }: {
         {item.savings.length ? <div className="table-scroll"><table><thead><tr><th>Competência</th><th>Método / Natureza</th><th>BRL</th><th>USD</th><th>Situação</th><th>Origem</th><th>Ações</th></tr></thead>
           <tbody>{item.savings.map(row => <tr key={row.id}><td>{periodLabel(row.period)}</td><td>{methodLabels[row.method]}<small>{natureLabels[row.nature]} · {categoryLabels[row.category]}</small></td>
             <td>{money(row.brl,'BRL')}</td><td>{money(row.usd,'USD')}</td><td><Status value={row.status} /></td>
-            <td>{row.spendFile ? <>{row.spendFile}<small>Linha {row.spendRowNumber}</small></> : 'Sem linha vinculada'}<small>{row.evidence}</small></td>
-            <td>{row.status === 'draft' && canReview && <button className="button secondary small" onClick={() => { setSaving(row); setDialog('review'); }}>Revisar</button>}
+            <td>{row.spendFile ? <>{row.spendFile}<small>{row.spendRowNumbers?.length ? `${row.spendRowNumbers.length} linha(s)` : `Linha ${row.spendRowNumber}`}</small></> : 'Sem linha vinculada'}<small>{row.evidence}</small></td>
+            <td><div className="actions"><button className="button secondary small" onClick={() => { setMemoryId(row.id); setDialog('memory'); }}>Ver memória</button>
+              {row.status === 'draft' && canReview && <button className="button secondary small" onClick={() => { setSaving(row); setDialog('review'); }}>Revisar</button>}
               {row.status === 'approved' && (canEdit || canReview) && !item.savings.some(child => child.supersedes === row.id && child.status !== 'rejected') &&
-                <button className="button secondary small" onClick={() => { setSaving(row); setDialog('saving'); }}>Corrigir</button>}</td></tr>)}</tbody>
+                <button className="button secondary small" onClick={() => { setSaving(row); setDialog('saving'); }}>Corrigir</button>}</div></td></tr>)}</tbody>
         </table></div> : <Blank title="Nenhum resultado registrado">Inclua um saving mensal para revisão e publicação no fechamento.</Blank>}
       </>}
       {active === 'zycus' && <>
@@ -217,6 +253,7 @@ export function InitiativeDetail({ id, tab, canEdit, canReview, canZycus }: {
     </section>
     {dialog === 'edit' && <InitiativeForm existing={item} close={close} complete={complete} />}
     {dialog === 'saving' && <SavingForm initiative={item} previous={saving} close={close} complete={complete} />}
+    {dialog === 'memory' && <CalculationMemory id={memoryId} close={close} openPrevious={setMemoryId} />}
     {dialog === 'review' && saving && <ReviewForm saving={saving} close={close} complete={complete} />}
     {dialog === 'attempt' && <AttemptForm initiative={item} close={close} complete={complete} />}
     {dialog === 'return' && attempt && <ReturnForm attempt={attempt} initiative={item} close={close} complete={complete} />}
