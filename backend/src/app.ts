@@ -99,10 +99,16 @@ export function buildApp(options: AppOptions) {
       .header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
       .send(createReadStream(join(root, 'index.html'))));
     const assets = join(root, 'assets');
+    const assetTypes: Record<string, string> = {
+      js: 'text/javascript; charset=utf-8',
+      css: 'text/css; charset=utf-8',
+      svg: 'image/svg+xml'
+    };
     for (const entry of readdirSync(assets, { withFileTypes: true })) {
-      if (!entry.isFile() || !/^[a-zA-Z0-9_-]+\.(js|css)$/.test(entry.name)) continue;
+      const match = /^[a-zA-Z0-9_-]+\.(js|css|svg)$/.exec(entry.name);
+      if (!entry.isFile() || !match) continue;
       server.get('/assets/' + entry.name, async (_, reply) => reply
-        .type(entry.name.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8')
+        .type(assetTypes[match[1]])
         .header('Cache-Control', 'public, max-age=31536000, immutable').send(createReadStream(join(assets, entry.name))));
     }
   }

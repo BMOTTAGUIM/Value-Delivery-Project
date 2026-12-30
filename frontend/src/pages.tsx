@@ -1,11 +1,10 @@
-import { useDeferredValue, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import {
-  api, categoryLabels, channelLabels, currentPeriod, dateLabel, initiativeCode, money, number, periodLabel,
-  send, stateLabels, useData, type Closing, type ImportBatch, type Initiative, type ZycusAttempt
+  api, categoryLabels, channelLabels, currentPeriod, dateLabel, defaultInitiativeFilters, initiativeCode, money, number, periodLabel,
+  send, stateLabels, useData, useDebouncedValue, type Closing, type ImportBatch, type Initiative,
+  type InitiativeFilters, type InitiativeList, type InitiativeSort, type InitiativeView, type ZycusAttempt
 } from './hub';
 import { Blank, ErrorMessage, Field, fields, Header, Modal, Options, Status, useAction } from './ui';
-
-type InitiativeList = { records: Initiative[]; total: number; active: number; linked: number; completed: number; pageSize: number };
 
 export function InitiativeForm({ existing, close, complete }: { existing?: Initiative; close: () => void; complete: (item: Initiative) => void }) {
   const action = useAction();
@@ -37,56 +36,71 @@ export function InitiativeForm({ existing, close, complete }: { existing?: Initi
   </Modal>;
 }
 
-export function Initiatives({ canEdit }: { canEdit: boolean }) {
-  const [q, setQuery] = useState('');
-  const [status,setStatus] = useState('');
-  const [category,setCategory] = useState('');
-  const [page,setPage] = useState(1);
+const quickViews: { key: InitiativeView; label: string; count: 'scopeTotal' | 'active' | 'linked' | 'completed'; icon: string }[] = [
+  { key: 'all', label: 'Todas as iniciativas', count: 'scopeTotal', icon: '▤' },
+  { key: 'active', label: 'Ativas', count: 'active', icon: '◷' },
+  { key: 'linked', label: 'Com vínculo Zycus', count: 'linked', icon: '⇄' },
+  { key: 'completed', label: 'Encerradas ou canceladas', count: 'completed', icon: '✓' }
+];
+const sortingLabels = { newest: 'Cadastro mais recente', updated: 'Última atualização', title: 'Título A–Z' };
+
+export function Initiatives({ canEdit, filters, changeFilters }: {
+  canEdit: boolean; filters: InitiativeFilters; changeFilters: (next: Partial<InitiativeFilters>) => void;
+}) {
+  const { q, status, category, view, sort, page } = filters;
   const [create,setCreate] = useState(false);
-  const deferred = useDeferredValue(q);
-  const params = new URLSearchParams({ q: deferred, page: String(page) });
+  const delayed = useDebouncedValue(q);
+  const params = new URLSearchParams({ q: delayed, page: String(page), view, sort });
   if (status) params.set('status', status);
   if (category) params.set('category', category);
-  const result = useData<InitiativeList>('/initiatives?' + params);
-  const filtered = Boolean(q || status || category);
+  const result = useData<InitiativeList>('/initiatives?' + params, true);
+  const refreshing = result.pending || delayed !== q;
+  const filtered = Boolean(q || status || category || view !== 'all');
   const records = result.data?.records ?? [];
   const total = result.data?.total ?? 0;
   const pageSize = result.data?.pageSize ?? 20;
   const createButton = canEdit ? <button className="button primary" onClick={() => setCreate(true)}><span aria-hidden="true">＋</span> Nova iniciativa</button> : undefined;
   return <>
-    <Header title="Iniciativas" description="Consulte o portfólio de Value Delivery e o histórico de cada iniciativa." actions={createButton} />
-    <section className="metrics" aria-label="Indicadores da lista">
-      {[['Iniciativas',result.data?.total,'all'],['Ativas',result.data?.active,'active'],
-        ['Com vínculo Zycus',result.data?.linked,'linked'],['Encerradas ou canceladas',result.data?.completed,'completed']].map(([label,count,tone]) =>
-        <article key={label} className={`metric metric-${tone}`}><span>{label}</span><strong>{number(count as number | undefined)}</strong></article>)}
+    <Header title="Iniciativas" description="Acompanhe o portfólio, do cadastro à conciliação no Zycus." actions={createButton} />
+    <section className="metrics" aria-label="Filtros rápidos de iniciativas">
+      {quickViews.map(item => <button key={item.key} className="metric"
+        aria-pressed={view === item.key} onClick={() => changeFilters({ view: item.key, status: '', page: 1 })}>
+        <span className="metric-top"><span>{item.label}</span><i className="metric-icon" aria-hidden="true">{item.icon}</i></span>
+        <strong>{number(result.data?.[item.count])}</strong>
+      </button>)}
     </section>
     <section className="panel" aria-label="Lista de iniciativas">
-      <div className="toolbar">
-        <div className="search"><span aria-hidden="true">⌕</span><input type="search" aria-label="Buscar iniciativas" placeholder="Buscar por título, código ou comprador" value={q}
-          onChange={event => { setQuery(event.target.value); setPage(1); }} /></div>
-        <select aria-label="Filtrar por situação" value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}>
+      <div className="list-heading"><h2>Lista de iniciativas</h2><span aria-live="polite">{refreshing ? 'Atualizando…' : result.data ? `${number(total)} ${total === 1 ? 'resultado' : 'resultados'}` : ''}</span></div>
+      <div className="toolbar" aria-label="Pesquisa e filtros">
+        <div className="search"><span className="magnifier" aria-hidden="true" /><input type="search" maxLength={120}
+          aria-label="Buscar iniciativas" placeholder="Buscar por título, código ou comprador" value={q}
+          onChange={event => changeFilters({ q: event.target.value, page: 1 })} /></div>
+        <select aria-label="Filtrar por situação" value={status} onChange={event => changeFilters({ status: event.target.value, view: 'all', page: 1 })}>
           <option value="">Todas as situações</option><Options options={stateLabels} />
         </select>
-        <select aria-label="Filtrar por categoria" value={category} onChange={event => { setCategory(event.target.value); setPage(1); }}>
+        <select aria-label="Filtrar por categoria" value={category} onChange={event => changeFilters({ category: event.target.value, page: 1 })}>
           <option value="">Todas as categorias</option><Options options={categoryLabels} />
         </select>
-        {filtered && <button className="button subtle" onClick={() => { setQuery(''); setStatus(''); setCategory(''); setPage(1); }}>Limpar filtros</button>}
+        <select aria-label="Ordenar iniciativas" value={sort} onChange={event => changeFilters({ sort: event.target.value as InitiativeSort, page: 1 })}>
+          <Options options={sortingLabels} />
+        </select>
+        {filtered && <button className="button subtle" onClick={() => changeFilters({ ...defaultInitiativeFilters, sort })}>Limpar filtros</button>}
       </div>
       <ErrorMessage message={result.error} />
       {result.error && <div className="panel-body"><button className="button secondary" onClick={result.reload}>Tentar novamente</button></div>}
-      {result.pending && !result.data && <p className="loading" role="status">Carregando iniciativas…</p>}
-      {!!records.length && <div className="table-scroll"><table><thead><tr><th>Iniciativa</th><th>Comprador / Área</th><th>Categoria</th><th>Situação</th><th>Zycus</th><th>Atualização</th><th><span className="sr-only">Ações</span></th></tr></thead>
+      {refreshing && !result.data && <p className="loading" role="status">Carregando iniciativas…</p>}
+      {!!records.length && <div className="table-scroll" aria-busy={refreshing}><table><thead><tr><th>Iniciativa</th><th>Comprador / Área</th><th>Categoria</th><th>Situação</th><th>Zycus</th><th>Atualização</th><th><span className="sr-only">Ações</span></th></tr></thead>
         <tbody>{records.map(item => <tr key={item.id}><td><a className="table-title" href={`#/iniciativas/${item.id}`}>{item.title}</a><small>{initiativeCode(item.number)}</small></td>
           <td>{item.buyer}<small>{item.area}</small></td><td><span className="category-chip">{categoryLabels[item.category]}</span></td>
           <td><Status value={item.status} /></td><td className="code">{item.zycusCode ?? '—'}</td><td>{dateLabel(item.updatedAt)}</td>
           <td><a className="row-arrow" href={`#/iniciativas/${item.id}`} aria-label={'Abrir ' + item.title}>→</a></td></tr>)}</tbody></table></div>}
-      {!result.pending && !result.error && !records.length && <Blank title={filtered ? 'Nenhuma iniciativa encontrada' : 'Nenhuma iniciativa cadastrada'}
+      {!refreshing && !result.error && !records.length && <Blank title={filtered ? 'Nenhuma iniciativa encontrada' : 'Nenhuma iniciativa cadastrada'}
         action={!filtered && canEdit ? <a className="button secondary" href="#/importacoes">Importar planilha</a> : undefined}>
         {filtered ? 'Ajuste a busca ou limpe os filtros.' : 'Cadastre uma iniciativa ou importe o arquivo comercial para começar o portfólio.'}
       </Blank>}
       {total > 0 && <footer className="table-footer"><span>{number((page - 1) * pageSize + 1)}–{number(Math.min(page * pageSize,total))} de {number(total)}</span>
-        <div className="actions"><button className="button secondary small" disabled={page <= 1} onClick={() => setPage(page - 1)}>Anterior</button>
-          <button className="button secondary small" disabled={page * pageSize >= total} onClick={() => setPage(page + 1)}>Próxima</button></div></footer>}
+        <div className="actions"><button className="button secondary small" disabled={page <= 1 || refreshing} onClick={() => changeFilters({ page: page - 1 })}>Anterior</button>
+          <button className="button secondary small" disabled={page * pageSize >= total || refreshing} onClick={() => changeFilters({ page: page + 1 })}>Próxima</button></div></footer>}
     </section>
     {create && <InitiativeForm close={() => setCreate(false)} complete={item => { setCreate(false); window.location.hash = '/iniciativas/' + item.id; }} />}
   </>;

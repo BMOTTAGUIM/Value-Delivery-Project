@@ -179,6 +179,10 @@ npm start
 
 Acesse `http://127.0.0.1:3000` para abrir a lista de iniciativas e `/health` para conferir o banco. Para desenvolvimento com atualização automática, execute `npm run dev:backend` e `npm run dev:frontend` em terminais separados. A interface Vite encaminha a API para a porta 3000 por padrão.
 
+A tela inicial tem filtros rápidos por situação e vínculo com o Zycus, além de busca e ordenação. Os filtros são mantidos ao sair e voltar à lista durante a navegação. Use `Ctrl+K` ou `⌘+K` para abrir a busca global e acessar módulos e iniciativas pelo nome, código interno ou código Zycus.
+
+A interface usa os azuis do Farol de Contratos e o mesmo [logotipo da Anglo American](https://www.angloamerican.com/media/images/logo-downloads).
+
 Use `npm run typecheck`, `npm test` e `npm run build` para verificar o projeto. Para incluir o teste de integração, configure `VD_TEST_DATABASE_URL` com um PostgreSQL **de teste**. O teste cria um esquema isolado e o remove ao terminar.
 
 A [operação e o contrato do Zycus](docs/operation.md) descrevem o modo corporativo, a configuração de identidade, o armazenamento e a passagem da operação em arquivo para um conector autorizado.

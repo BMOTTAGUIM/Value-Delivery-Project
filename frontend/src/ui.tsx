@@ -30,8 +30,12 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
   useEffect(() => {
     node.current?.showModal();
   }, []);
-  return <dialog ref={node} aria-label={title} onCancel={event => { event.preventDefault(); onClose(); }}>
-    <div className="modal-title"><h2>{title}</h2><button className="icon-button" type="button" onClick={onClose} aria-label="Fechar">×</button></div>
+  function dismiss() {
+    node.current?.close();
+    onClose();
+  }
+  return <dialog ref={node} aria-label={title} onCancel={event => { event.preventDefault(); dismiss(); }}>
+    <div className="modal-title"><h2>{title}</h2><button className="icon-button" type="button" onClick={dismiss} aria-label="Fechar">×</button></div>
     {children}
   </dialog>;
 }

@@ -31,22 +31,41 @@ export async function updateInitiative(
 const listFilters = z.object({
   q: z.string().trim().max(120).default(''),
   status: z.enum(states).optional(), category: z.enum(categories).optional(),
+  view: z.enum(['all', 'active', 'linked', 'completed']).default('all'),
+  sort: z.enum(['newest', 'updated', 'title']).default('newest'),
   page: z.coerce.number().int().min(1).max(100000).default(1)
 });
 
+const accents = 'áàâãäéèêëíìîïóòôõöúùûüçñ';
+const plain = 'aaaaaeeeeiiiiooooouuuucn';
+const searchable = (expression: string) =>
+  `translate(lower(${expression}),'${accents}${accents.toUpperCase()}','${plain.repeat(2)}')`;
+const views = {
+  all: 'TRUE',
+  active: "status='active'",
+  linked: 'zycus_code IS NOT NULL',
+  completed: "status IN ('closed','cancelled')"
+};
+const sorting = {
+  newest: 'vd_initiatives.number DESC',
+  updated: 'updated_at DESC, vd_initiatives.number DESC',
+  title: searchable('title') + ', vd_initiatives.number DESC'
+};
+
 export function initiativeRoutes(server: FastifyInstance, pool: Pool | null) {
   server.get('/api/initiatives', async request => {
-    const { q, status, category, page } = listFilters.parse(request.query);
+    const { q, status, category, view, sort, page } = listFilters.parse(request.query);
     const database = db(pool);
-    const where = `WHERE ($1 = '' OR strpos(lower(concat_ws(' ', title,buyer,area,zycus_code,'VD-'||number)), lower($1)) > 0)
+    const where = `WHERE ($1 = '' OR strpos(${searchable("concat_ws(' ',title,buyer,area,zycus_code,'VD-'||number)")},$1) > 0)
       AND ($2::text IS NULL OR status=$2) AND ($3::text IS NULL OR category=$3)`;
-    const args = [q, status ?? null, category ?? null];
-    const list = await database.query(`SELECT ${initiativeFields} FROM vd_initiatives ${where}
-      ORDER BY vd_initiatives.number DESC LIMIT 20 OFFSET $4`, [...args, (page - 1) * 20]);
-    const counts = await database.query(`SELECT count(*)::int AS total,
-      count(*) FILTER (WHERE status='active')::int AS active,
-      count(*) FILTER (WHERE zycus_code IS NOT NULL)::int AS linked,
-      count(*) FILTER (WHERE status IN ('closed','cancelled'))::int AS completed FROM vd_initiatives ${where}`, args);
+    const args = [q.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase(), status ?? null, category ?? null];
+    const [list, counts] = await Promise.all([
+      database.query(`SELECT ${initiativeFields} FROM vd_initiatives ${where} AND (${views[view]})
+        ORDER BY ${sorting[sort]} LIMIT 20 OFFSET $4`, [...args, (page - 1) * 20]),
+      database.query(`SELECT count(*)::int AS "scopeTotal",count(*) FILTER (WHERE ${views[view]})::int AS total,
+        count(*) FILTER (WHERE ${views.active})::int AS active,count(*) FILTER (WHERE ${views.linked})::int AS linked,
+        count(*) FILTER (WHERE ${views.completed})::int AS completed FROM vd_initiatives ${where}`, args)
+    ]);
     return { records: list.rows, ...counts.rows[0], page, pageSize: 20 };
   });
 

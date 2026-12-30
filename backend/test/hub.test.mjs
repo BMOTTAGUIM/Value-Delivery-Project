@@ -118,7 +118,7 @@ test('fluxo PostgreSQL: cadastro, XLSX, SPEND, fechamento, revisão e retorno do
     assert.equal((await call('GET','/api/initiatives')).total,0);
     await call('POST',`/api/imports/${batch.id}/apply`, {});
     await call('POST',`/api/imports/${batch.id}/apply`, {});
-    const listed = await call('GET','/api/initiatives?q=manuten');
+    const listed = await call('GET','/api/initiatives?q=MANUTENCAO');
     assert.equal(listed.total,1);
     const initiative = listed.records[0];
     const detailPath = '/api/initiatives/' + initiative.id;
@@ -229,6 +229,21 @@ test('fluxo PostgreSQL: cadastro, XLSX, SPEND, fechamento, revisão e retorno do
       [historicalClosing.id,saving.id,JSON.stringify(historicalRow)]);
     const legacyReport = await template(`/api/closings/${historicalClosing.id}/benefits.xlsx`);
     assert.deepEqual(legacyReport.worksheets.map(tab => tab.name),['Resumo','Base','Memória de cálculo','Publicação']);
+
+    const second = await call('POST','/api/initiatives',{
+      title: 'Auditoria piloto', buyer: 'Comprador de teste', area: 'Serviços', category: 'cash', status: 'active'
+    },201);
+    const sorted = await call('GET','/api/initiatives?sort=title');
+    assert.deepEqual(sorted.records.map(item => item.id),[second.id,initiative.id]);
+    for (const view of ['linked','completed']) {
+      const slice = await call('GET',`/api/initiatives?view=${view}&sort=updated`);
+      assert.deepEqual(slice.records.map(item => item.id),[initiative.id]);
+      assert.equal(slice.total,1);
+      assert.equal(slice.scopeTotal,2);
+      assert.equal(slice.active,1);
+    }
+    const active = await call('GET','/api/initiatives?view=active');
+    assert.deepEqual(active.records.map(item => item.id),[second.id]);
   } finally {
     if (app) await app.close();
     else await pool.end();

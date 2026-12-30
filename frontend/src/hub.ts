@@ -4,6 +4,11 @@ export type Initiative = {
   id: string; number: string; title: string; buyer: string; area: string; category: string;
   status: string; zycusCode: string | null; description: string | null; version: number; updatedAt: string;
 };
+export type InitiativeList = { records: Initiative[]; total: number; scopeTotal: number; active: number; linked: number; completed: number; pageSize: number };
+export type InitiativeView = 'all' | 'active' | 'linked' | 'completed';
+export type InitiativeSort = 'newest' | 'updated' | 'title';
+export type InitiativeFilters = { q: string; status: string; category: string; view: InitiativeView; sort: InitiativeSort; page: number };
+export const defaultInitiativeFilters: InitiativeFilters = { q: '', status: '', category: '', view: 'all', sort: 'newest', page: 1 };
 export type Saving = {
   id: string; period: string; category: string; method: string; nature: string; status: string;
   brl: string; usd: string; fx: string; fxSource: string; evidence: string; reviewNote?: string;
@@ -65,18 +70,27 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
 export const send = <T,>(path: string, body: unknown, method = 'POST') => api<T>(path,
   { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-export function useData<T>(path: string | null) {
+export function useDebouncedValue(value: string, delay = 180) {
+  const [delayed, setDelayed] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDelayed(value), delay);
+    return () => window.clearTimeout(timer);
+  }, [value, delay]);
+  return delayed;
+}
+
+export function useData<T>(path: string | null, keepPrevious = false) {
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<{ path: string | null; data?: T; error?: string; pending: boolean }>({ path, pending: Boolean(path) });
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
-    setState(previous => ({ path, data: previous.path === path ? previous.data : undefined, pending: true }));
+    setState(previous => ({ path, data: previous.path === path || keepPrevious ? previous.data : undefined, pending: true }));
     api<T>(path, { signal: controller.signal })
       .then(data => { if (!controller.signal.aborted) setState({ path, data, pending: false }); })
       .catch(error => { if (!controller.signal.aborted) setState({ path, error: error.message, pending: false }); });
     return () => controller.abort();
-  }, [path, revision]);
-  const visible = state.path === path ? state : { data: undefined, error: undefined, pending: Boolean(path) };
+  }, [path, revision, keepPrevious]);
+  const visible = state.path === path ? state : { data: keepPrevious && path ? state.data : undefined, error: undefined, pending: Boolean(path) };
   return { ...visible, reload: () => setRevision(value => value + 1) };
 }
