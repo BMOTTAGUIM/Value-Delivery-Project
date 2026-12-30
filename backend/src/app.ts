@@ -1,7 +1,7 @@
 import Fastify from 'fastify';
 import multipart from '@fastify/multipart';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { createReadStream, existsSync, readdirSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool } from 'pg';
 import { ZodError } from 'zod';
@@ -98,7 +98,7 @@ export function buildApp(options: AppOptions) {
     server.get('/', async (_, reply) => reply.type('text/html; charset=utf-8').header('Cache-Control', 'no-cache')
       .header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
       .send(createReadStream(join(root, 'index.html'))));
-    const assets = join(root, 'assets');
+    const assets = realpathSync(join(root, 'assets'));
     const assetTypes: Record<string, string> = {
       js: 'text/javascript; charset=utf-8',
       css: 'text/css; charset=utf-8',
@@ -106,10 +106,15 @@ export function buildApp(options: AppOptions) {
     };
     for (const entry of readdirSync(assets, { withFileTypes: true })) {
       const match = /^[a-zA-Z0-9_-]+\.(js|css|svg)$/.exec(entry.name);
-      if (!entry.isFile() || !match) continue;
+      if (!match) continue;
+      const file = join(assets, entry.name);
+      if (!entry.isFile()) {
+        // OneDrive placeholders can appear as links while still resolving to themselves.
+        if (!entry.isSymbolicLink() || !statSync(file, { throwIfNoEntry: false })?.isFile() || realpathSync(file) !== file) continue;
+      }
       server.get('/assets/' + entry.name, async (_, reply) => reply
         .type(assetTypes[match[1]])
-        .header('Cache-Control', 'public, max-age=31536000, immutable').send(createReadStream(join(assets, entry.name))));
+        .header('Cache-Control', 'public, max-age=31536000, immutable').send(createReadStream(file)));
     }
   }
   server.addHook('onClose', async () => { await pool?.end(); });
